@@ -19,6 +19,7 @@ from openpilot.sunnypilot.models.helpers import get_active_bundle
 import json
 import math
 import os
+import time
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.falconpilot.config import (
   get_intersection_slowdown_profile,
@@ -110,9 +111,14 @@ class LongitudinalPlannerSP:
       pitch_rad = None
       sensors_ok = False
       try:
-        dm = sm['deviceMotion']
-        pitch_rad = float(dm.orientationNED.y)
-        sensors_ok = bool(dm.sensorsOK)
+        dm = sm['livePose']
+        age = time.monotonic() - sm.recv_time['livePose']
+        pitch = float(dm.orientationNED.y)
+        sensors_ok = bool(sm.seen['livePose'] and sm.valid['livePose'] and
+                          sm.alive['livePose'] and 0 <= age <= 0.5 and
+                          dm.sensorsOK and dm.inputsOK and dm.orientationNED.valid and
+                          math.isfinite(pitch))
+        pitch_rad = pitch if sensors_ok else None
       except Exception:
         pitch_rad = None
         sensors_ok = False
@@ -127,7 +133,9 @@ class LongitudinalPlannerSP:
                      pitch=pitch_rad,
                      a_grade=a_grade,
                      v_ego=v_ego,
-                     sensors_ok=sensors_ok)
+                     sensors_ok=sensors_ok,
+                     source="livePose_device_frame",
+                     rollback_confirmed=False)
 
     if isp_prof.mode != "off" or uha_prof.mode != "off":
       cloudlog.event("warning_modules_shadow",
