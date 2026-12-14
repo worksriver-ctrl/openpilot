@@ -20,6 +20,9 @@ import json
 import math
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+from openpilot.common.gps import get_gps_location_service
+from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.falconpilot.config import (
   get_intersection_slowdown_profile,
@@ -55,6 +58,19 @@ DecState = custom.LongitudinalPlanSP.DynamicExperimentalControl.DynamicExperimen
 LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 
 
+def curve_db_shadow_query(reader, lat, lon, heading):
+  path = "/data/falconpilot_curve.db"
+  try:
+    if not os.path.isfile(path):
+      return {"status": "db_missing", "allowed": False}
+    match = reader.nearest_radius(path, lat, lon, heading)
+    if match and all(math.isfinite(float(match[k])) for k in ("radius_m", "dist_m", "bearing")) and match["radius_m"] > 0:
+      return {"status": "nearby_sample_unconfirmed", "match": match, "allowed": False}
+    return {"status": "no_valid_match_or_db_error", "allowed": False}
+  except Exception:
+    return {"status": "query_error", "allowed": False}
+
+
 class LongitudinalPlannerSP:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, mpc):
     self.events_sp = EventsSP()
@@ -67,6 +83,10 @@ class LongitudinalPlannerSP:
     self.source = LongitudinalPlanSource.cruise
     self.e2e_alerts_helper = E2EAlertsHelper()
 
+    self._curve_gps_service = get_gps_location_service(Params())
+    self._curve_executor = ThreadPoolExecutor(max_workers=1)
+    self._curve_future = None
+    self._curve_last_query = -1.0
     self.output_v_target = 0.
     self.output_a_target = 0.
 
@@ -188,25 +208,28 @@ class LongitudinalPlannerSP:
     except Exception:
       pass
 
-    # Curve shadow mode
+    # Curve DB shadow: one background query at a time; never feeds targets.
     try:
-      gps = None
-      try:
-        gps = sm['gpsLocationExternal']
-      except Exception:
-        pass
-
-      if gps is not None:
-        lat = getattr(gps, 'latitude', None)
-        lon = getattr(gps, 'longitude', None)
-        cloudlog.event("curve_shadow",
-                       gps_available=bool(lat is not None and lon is not None),
-                       latitude=lat,
-                       longitude=lon,
-                       curve_db_reader=bool(curve_db_reader),
-                       db_available=False)
+      now = time.monotonic()
+      if self._curve_future is not None and self._curve_future.done():
+        result = self._curve_future.result()
+        self._curve_future = None
+        cloudlog.event("curve_db_shadow", **result)
+      if self._curve_future is None and now - self._curve_last_query >= 1.0:
+        self._curve_last_query = now
+        service = self._curve_gps_service
+        gps = sm[service]
+        if (curve_db_reader is not None and sm.seen[service] and sm.valid[service]
+            and sm.alive[service] and 0 <= now - sm.recv_time[service] <= 2.0 and gps.hasFix):
+          lat, lon, heading = float(gps.latitude), float(gps.longitude), float(gps.bearingDeg)
+          if (all(math.isfinite(x) for x in (lat, lon, heading)) and
+              -90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= heading <= 360):
+            self._curve_future = self._curve_executor.submit(
+              curve_db_shadow_query, curve_db_reader, lat, lon, heading)
+        else:
+          cloudlog.event("curve_db_shadow", status="gps_or_reader_unavailable", allowed=False)
     except Exception:
-      pass
+      self._curve_future = None
 
     # Smart Cruise Control
     self.scc.update(sm, long_enabled, long_override, v_ego, a_ego, v_cruise)
