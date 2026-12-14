@@ -242,6 +242,32 @@ class LongitudinalPlannerSP:
       except Exception:
         pass
 
+    # Road-edge and predicted lead observations; no parked-object classifier.
+    if now == self._model_shadow_last:
+      try:
+        fresh = (sm.seen['modelV2'] and sm.valid['modelV2'] and sm.alive['modelV2']
+                 and 0 <= now - sm.recv_time['modelV2'] <= 0.5)
+        md = sm['modelV2'] if fresh else None
+        width = None
+        edges = []
+        leads = []
+        if fresh:
+          for edge, std in zip(md.roadEdges, md.roadEdgeStds):
+            y = float(edge.y[0]) if len(edge.y) else None
+            std = float(std)
+            edges.append({"y_m": y if y is not None and math.isfinite(y) else None,
+                          "std": std if math.isfinite(std) and std >= 0 else None})
+          if len(edges) == 2 and all(e["y_m"] is not None for e in edges):
+            width = abs(edges[1]["y_m"] - edges[0]["y_m"])
+          for lead in md.leadsV3:
+            values = [float(lead.prob)] + [float(a[0]) if len(a) else None for a in (lead.x, lead.y, lead.v)]
+            leads.append([v if v is not None and math.isfinite(v) else None for v in values])
+        cloudlog.event("narrow_road_shadow", model_fresh=bool(fresh), road_edges=edges,
+                       road_width_m=width, lead_prob_xyv=leads, parked_vehicle=None,
+                       oncoming_vehicle=None, passable_width_m=None, allowed=False)
+      except Exception:
+        pass
+
     # Curve DB shadow: one background query at a time; never feeds targets.
     try:
       now = time.monotonic()
