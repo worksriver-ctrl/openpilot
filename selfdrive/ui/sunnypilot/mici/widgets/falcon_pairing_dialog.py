@@ -13,6 +13,7 @@ import pyray as rl
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.mici.widgets.pairing_dialog import PairingDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.falconpilot.secure_transport import server_fingerprint
 from openpilot.sunnypilot.falconpilot.pairing_auth import PairingAuth, PAIRING_CODE_TTL_S
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -20,7 +21,7 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel
 
 # QR payload format (Android app must parse the same):
-#   falconpilot://pair?code=<one-time code>&host=<http://<device ip>:8765>
+#   falconpilot://pair?code=<one-time code>&host=<https://<device ip>:8765>
 # "host" is omitted when the LAN address cannot be determined; the app
 # then falls back to its saved/discovered host. The code is valid for
 # PAIRING_CODE_TTL_S seconds and can be claimed only once via
@@ -87,7 +88,7 @@ class _DeviceRow(Widget):
 
 
 def _lan_host() -> str | None:
-  """Best-effort LAN address of this device, e.g. http://192.168.11.32:8765."""
+  """Best-effort LAN address of this device, e.g. https://192.168.11.32:8765."""
   try:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
       # No packet is sent; this only asks the OS which source address
@@ -101,7 +102,7 @@ def _lan_host() -> str | None:
       return None
   if not ip or ip.startswith("127."):
     return None
-  return f"http://{ip}:{API_PORT}"
+  return f"https://{ip}:{API_PORT}"
 
 
 class FalconPairingDialog(PairingDialog):
@@ -193,9 +194,10 @@ class FalconPairingDialog(PairingDialog):
   def _get_pairing_url(self) -> str:
     if not self._is_offroad():
       raise RuntimeError("pairing is only available while parked")
+    fingerprint = server_fingerprint()
     code = self._auth.start_pairing()
     self._cancelled = False
-    url = f"{QR_SCHEME}?code={quote(code, safe='')}"
+    url = f"{QR_SCHEME}?code={quote(code, safe='')}&sha256={fingerprint}"
     host = _lan_host()
     if host:
       url += f"&host={quote(host, safe='')}"

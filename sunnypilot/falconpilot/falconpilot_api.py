@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -25,6 +26,7 @@ try:
     get_uphill_assist_profile,
   )
   from openpilot.sunnypilot.falconpilot.map_lookahead import MapPoiLookahead, fetch_osm_pois
+  from openpilot.sunnypilot.falconpilot.secure_transport import server_context
   from openpilot.sunnypilot.falconpilot.pairing_auth import PairingAuth
 except Exception:
   from config import (  # type: ignore
@@ -37,6 +39,7 @@ except Exception:
     get_uphill_assist_profile,
   )
   from map_lookahead import MapPoiLookahead, fetch_osm_pois  # type: ignore
+  from secure_transport import server_context  # type: ignore
   from pairing_auth import PairingAuth  # type: ignore
 
 _poi_lookahead = MapPoiLookahead()
@@ -408,6 +411,21 @@ def _save_config(data: dict[str, Any]) -> None:
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
   allow_reuse_address = True
   daemon_threads = True
+
+
+class MutualTLSServer(ReusableThreadingHTTPServer):
+  def __init__(self, address, handler, context):
+    self.tls_context = context
+    super().__init__(address, handler)
+
+  def process_request_thread(self, request, client_address):
+    # Handshake in the worker, not the accept loop.
+    try:
+      request.settimeout(5.0)
+      with self.tls_context.wrap_socket(request, server_side=True) as secure:
+        super().process_request_thread(secure, client_address)
+    except (OSError, ssl.SSLError):
+      self.shutdown_request(request)
 
 
 class FalconPilotHandler(BaseHTTPRequestHandler):
@@ -824,7 +842,7 @@ def _run_udp_discovery_responder(stop_event: threading.Event) -> None:
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("0.0.0.0", DISCOVERY_PORT))
     sock.settimeout(1.0)
-    reply = json.dumps({"service": "falconpilot_api", "port": PORT}).encode("utf-8")
+    reply = json.dumps({"service": "falconpilot_api", "port": PORT, "scheme": "https", "mtls": True}).encode("utf-8")
     while not stop_event.is_set():
       try:
         data, addr = sock.recvfrom(256)
@@ -843,7 +861,7 @@ def _run_udp_discovery_responder(stop_event: threading.Event) -> None:
 def main() -> None:
   if _get_api_token() is None and not _pairing_auth.list_devices():
     print("No paired devices yet. Pair a phone via the Falcon Pairing QR code on the device.")
-  server = ReusableThreadingHTTPServer((HOST, PORT), FalconPilotHandler)
+  server = MutualTLSServer((HOST, PORT), FalconPilotHandler, server_context())
   stop_event = threading.Event()
   udp_thread = threading.Thread(target=_run_udp_discovery_responder, args=(stop_event,), daemon=True)
   udp_thread.start()
