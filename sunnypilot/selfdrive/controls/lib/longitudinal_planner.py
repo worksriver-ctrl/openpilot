@@ -199,8 +199,7 @@ class LongitudinalPlannerSP:
           if turn_dir is not None or dist is not None:
             dist_val = float(dist) if dist is not None else 0.0
             lw_res = None
-            if lane_warning is not None and hasattr(lane_warning, "lane_warning"):
-              lw_res = lane_warning.lane_warning(turn_dir, dist_val, current_lane=0, lane_count=1)
+            # Actual lane index and count are not available from model boundaries.
             cloudlog.event("nav_shadow",
                            turn_direction=turn_dir,
                            dist_m=dist_val,
@@ -222,6 +221,24 @@ class LongitudinalPlannerSP:
                        model_should_stop=bool(md.action.shouldStop) if fresh else None,
                        model_accel=accel if accel is not None and math.isfinite(accel) else None,
                        stop_line_distance=None, stop_line_detected=None, allowed=False)
+      except Exception:
+        pass
+
+    # Lane geometry observations, not absolute lane identity.
+    if now == self._model_shadow_last:
+      try:
+        fresh = (sm.seen['modelV2'] and sm.valid['modelV2'] and sm.alive['modelV2']
+                 and 0 <= now - sm.recv_time['modelV2'] <= 0.5)
+        md = sm['modelV2'] if fresh else None
+        lines = []
+        if fresh:
+          for line, prob in zip(md.laneLines, md.laneLineProbs):
+            y = float(line.y[0]) if len(line.y) else None
+            prob = float(prob)
+            lines.append({"y_m": y if y is not None and math.isfinite(y) else None,
+                          "prob": prob if math.isfinite(prob) and 0 <= prob <= 1 else None})
+        cloudlog.event("lane_position_shadow", model_fresh=bool(fresh), boundaries=lines,
+                       current_lane=None, lane_count=None, allowed=False)
       except Exception:
         pass
 
