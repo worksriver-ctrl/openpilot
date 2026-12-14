@@ -87,6 +87,7 @@ class LongitudinalPlannerSP:
     self._curve_executor = ThreadPoolExecutor(max_workers=1)
     self._curve_future = None
     self._curve_last_query = -1.0
+    self._model_shadow_last = -1.0
     self.output_v_target = 0.
     self.output_a_target = 0.
 
@@ -207,6 +208,22 @@ class LongitudinalPlannerSP:
                            warn=False)
     except Exception:
       pass
+
+    # Model observations only; no stop-line detector in ModelDataV2.
+    now = time.monotonic()
+    if now - self._model_shadow_last >= 1.0:
+      self._model_shadow_last = now
+      try:
+        fresh = (sm.seen['modelV2'] and sm.valid['modelV2'] and sm.alive['modelV2']
+                 and 0 <= now - sm.recv_time['modelV2'] <= 0.5)
+        md = sm['modelV2'] if fresh else None
+        accel = float(md.action.desiredAcceleration) if fresh else None
+        cloudlog.event("stop_line_shadow", model_fresh=bool(fresh),
+                       model_should_stop=bool(md.action.shouldStop) if fresh else None,
+                       model_accel=accel if accel is not None and math.isfinite(accel) else None,
+                       stop_line_distance=None, stop_line_detected=None, allowed=False)
+      except Exception:
+        pass
 
     # Curve DB shadow: one background query at a time; never feeds targets.
     try:
