@@ -35,8 +35,24 @@ def clamp(value, min_value, max_value):
 class Spinner(Widget):
   def __init__(self):
     super().__init__()
-    self._comma_texture = gui_app.texture("../../sunnypilot/selfdrive/assets/images/spinner_falcon_pilot.png", TEXTURE_SIZE, TEXTURE_SIZE)
-    self._spinner_texture = gui_app.texture("images/spinner_track.png", TEXTURE_SIZE, TEXTURE_SIZE, alpha_premultiply=True)
+    self._comma_texture = None
+    for path in (
+      "images/spinner_falcon_pilot.png",
+      "../../sunnypilot/selfdrive/assets/images/spinner_falcon_pilot.png",
+      "../../sunnypilot/selfdrive/assets/images/spinner_sunnypilot.png",
+      "images/spinner_comma.png",
+    ):
+      try:
+        self._comma_texture = gui_app.texture(path, TEXTURE_SIZE, TEXTURE_SIZE)
+        if self._comma_texture is not None:
+          break
+      except Exception:
+        continue
+
+    try:
+      self._spinner_texture = gui_app.texture("images/spinner_track.png", TEXTURE_SIZE, TEXTURE_SIZE, alpha_premultiply=True)
+    except Exception:
+      self._spinner_texture = None
     self._rotation = 0.0
     self._progress: int | None = None
     self._wrapped_lines: list[str] = []
@@ -69,10 +85,12 @@ class Spinner(Widget):
     self._rotation = (self._rotation + DEGREES_PER_SECOND * delta_time) % 360.0
 
     # Draw rotating spinner and static comma logo
-    rl.draw_texture_pro(self._spinner_texture, rl.Rectangle(0, 0, TEXTURE_SIZE, TEXTURE_SIZE),
-                        rl.Rectangle(center.x, center.y, TEXTURE_SIZE, TEXTURE_SIZE),
-                        spinner_origin, self._rotation, rl.WHITE)
-    rl.draw_texture_v(self._comma_texture, comma_position, rl.WHITE)
+    if self._spinner_texture is not None:
+      rl.draw_texture_pro(self._spinner_texture, rl.Rectangle(0, 0, TEXTURE_SIZE, TEXTURE_SIZE),
+                          rl.Rectangle(center.x, center.y, TEXTURE_SIZE, TEXTURE_SIZE),
+                          spinner_origin, self._rotation, rl.WHITE)
+    if self._comma_texture is not None:
+      rl.draw_texture_v(self._comma_texture, comma_position, rl.WHITE)
 
     # Display the progress bar or text based on user input
     if self._progress is not None:

@@ -483,6 +483,9 @@ class GuiApplication(GuiApplicationExt):
                             alpha_premultiply: bool = False, keep_aspect_ratio: bool = True, flip_x: bool = False) -> rl.Image:
     """Load and resize an image, storing it for later automatic unloading."""
     image = rl.load_image(image_path)
+    if image.width == 0 or image.height == 0:
+      cloudlog.error(f"Failed to load image: {image_path}")
+      raise RuntimeError(f"Failed to load image: {image_path}")
 
     if alpha_premultiply:
       rl.image_alpha_premultiply(image)

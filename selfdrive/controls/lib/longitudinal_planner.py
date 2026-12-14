@@ -173,9 +173,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
     lead_one = sm['radarState'].leadOne
+    lead_present = getattr(lead_one, 'present', getattr(lead_one, 'status', False))
     output_a_target = apply_low_speed_smoothing(output_a_target, self.output_a_target, v_ego, fcw=self.fcw, force_slow_decel=force_slow_decel,
-                                                lead_d=lead_one.dRel if lead_one.status else None,
-                                                lead_v=lead_one.vLead if lead_one.status else None)
+                                                lead_d=lead_one.dRel if lead_present else None,
+                                                lead_v=lead_one.vLead if lead_present else None)
     self.output_a_target = np.clip(output_a_target, accel_clip[0], accel_clip[1])
     self.prev_accel_clip = accel_clip
 

@@ -18,13 +18,20 @@ function agnos_init {
   sudo chmod 660 /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0
 
   # Check if AGNOS update is required
-  if [ $(< /VERSION) != "$AGNOS_VERSION" ]; then
+  if [ -z "$SKIP_AGNOS_CHECK" ] && [ -f /VERSION ] && [ -n "$AGNOS_VERSION" ] && [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
     AGNOS_PY="$DIR/system/hardware/tici/agnos.py"
     MANIFEST="$DIR/system/hardware/tici/agnos.json"
-    if $AGNOS_PY --verify $MANIFEST; then
-      sudo reboot
+    if [ -f "$AGNOS_PY" ] && [ -f "$MANIFEST" ]; then
+      if "$AGNOS_PY" --verify "$MANIFEST" 2>/dev/null; then
+        sudo reboot
+      fi
+      UPDATER="$DIR/system/hardware/tici/updater"
+      if [ -x "$UPDATER" ] && ! head -n 1 "$UPDATER" 2>/dev/null | grep -q "git-lfs"; then
+        "$UPDATER" "$AGNOS_PY" "$MANIFEST"
+      else
+        echo "AGNOS update skipped: updater binary is missing or an LFS pointer"
+      fi
     fi
-    $DIR/system/hardware/tici/updater $AGNOS_PY $MANIFEST
   fi
 }
 

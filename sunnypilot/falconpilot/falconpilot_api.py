@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import json
 import os
 import re
@@ -368,50 +369,6 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
       })
       return
 
-    if path == "/api/nav":
-      try:
-        payload = self._read_json_body()
-        if not isinstance(payload, dict):
-          raise ValueError("JSON object required")
-
-        turn_dir = payload.get("turn_direction")
-        if turn_dir not in ("left", "right", None):
-          raise ValueError("turn_direction must be 'left', 'right', or null")
-
-        dist_m = payload.get("dist_m")
-        if not isinstance(dist_m, (int, float)) or isinstance(dist_m, bool):
-          raise ValueError("dist_m must be a number")
-        dist_m = float(dist_m)
-        if dist_m < 0.0:
-          raise ValueError("dist_m must be >= 0")
-
-        road_name = payload.get("road_name")
-        if road_name is None:
-          road_name = ""
-        elif not isinstance(road_name, str):
-          raise ValueError("road_name must be a string")
-
-        announcement = payload.get("announcement")
-        if announcement is None:
-          announcement = ""
-        elif not isinstance(announcement, str):
-          raise ValueError("announcement must be a string")
-
-        nav_data = {
-          "turn_direction": turn_dir,
-          "dist_m": round(dist_m, 1),
-          "road_name": road_name.strip(),
-          "announcement": announcement.strip(),
-        }
-        _save_nav_state(nav_data)
-        self._send_json(200, {
-          "status": "ok",
-          "nav": nav_data,
-        })
-      except Exception as e:
-        self._send_json(400, {"status": "error", "error": str(e)})
-      return
-
     if path == "/api/config":
       self._send_json(200, {
         "status": "ok",
@@ -645,7 +602,7 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
     if path == "/api/sync":
       try:
         # Trigger sunnypilot's built-in updater check safely (offroad only)
-        subprocess.run(["pkill", "-SIGUSR1", "-f", "openpilot.system.updated.updated"], check=False)
+        subprocess.run(["pkill", "-SIGUSR1", "-f", "system.updated.updated"], check=False)
         self._send_json(200, {"status": "ok", "action": "updater_check_triggered"})
       except Exception as e:
         self._send_json(500, {"status": "error", "error": str(e)})
