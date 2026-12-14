@@ -1,0 +1,2 @@
+# Falcon Vision shadow prototype
+Manual stationary bench use only; not registered with manager. No vehicle control or model changes. Requires numpy, cv2 and msgq VisionIPC. Run from this directory: `python run_shadow.py --seconds 10`. JSON lines on stdout only. Candidate horizontal markings are not confirmed stop lines; no distance estimate. Do not deploy on road before resource and integration testing. Run `python -m unittest -v test_vision` and `python -m py_compile *.py`.
