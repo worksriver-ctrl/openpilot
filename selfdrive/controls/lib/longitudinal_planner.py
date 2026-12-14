@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import math
+import time
 import numpy as np
 
 import cereal.messaging as messaging
@@ -62,6 +63,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
     self.output_a_target = 0.0
     self.output_should_stop = False
+    self._decel_shadow_last = -1.0
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
@@ -174,11 +176,39 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
     lead_one = sm['radarState'].leadOne
     lead_present = getattr(lead_one, 'present', getattr(lead_one, 'status', False))
+    shadow_before_smoothing = output_a_target
     output_a_target = apply_low_speed_smoothing(output_a_target, self.output_a_target, v_ego, fcw=self.fcw, force_slow_decel=force_slow_decel,
                                                 lead_d=lead_one.dRel if lead_present else None,
                                                 lead_v=lead_one.vLead if lead_present else None)
     self.output_a_target = np.clip(output_a_target, accel_clip[0], accel_clip[1])
     self.prev_accel_clip = accel_clip
+
+    # Observe the existing pipeline; do not call smoothing again or modify targets.
+    now = time.monotonic()
+    if now - self._decel_shadow_last >= 0.2:
+      self._decel_shadow_last = now
+      try:
+        def finite(value):
+          value = float(value)
+          return value if math.isfinite(value) else None
+
+        radar_fresh = (sm.seen['radarState'] and sm.valid['radarState'] and sm.alive['radarState']
+                       and 0 <= now - sm.recv_time['radarState'] <= 0.5)
+        cloudlog.event("decel_timing_shadow", monotonic_s=now,
+                       v_ego=finite(v_ego), a_ego=finite(sm['carState'].aEgo),
+                       before_smoothing=finite(shadow_before_smoothing),
+                       after_smoothing=finite(output_a_target),
+                       final_target=finite(self.output_a_target),
+                       mpc_target=finite(output_a_target_mpc),
+                       model_target=finite(output_a_target_e2e),
+                       should_stop=bool(self.output_should_stop),
+                       fcw=bool(self.fcw), force_decel=bool(force_slow_decel),
+                       radar_fresh=bool(radar_fresh),
+                       lead_distance=finite(lead_one.dRel) if radar_fresh and lead_present else None,
+                       lead_speed=finite(lead_one.vLead) if radar_fresh and lead_present else None,
+                       allowed=False)
+      except Exception:
+        pass
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')
