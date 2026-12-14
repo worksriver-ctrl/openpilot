@@ -79,6 +79,7 @@ class SpeedLimitResolver:
     self._residential_guard = ResidentialRoadGuard()
     self._residential_active_prev = False
     self._residential_error_logged = False
+    self._residential_shadow_last = -1.0
 
   def update_speed_limit_states(self) -> None:
     self.speed_limit_final = self.speed_limit + self.speed_limit_offset
@@ -212,6 +213,33 @@ class SpeedLimitResolver:
       if not self._residential_error_logged:
         self._residential_error_logged = True
         cloudlog.exception("falcon_residential_zone_error")
+
+    # Independent geometry observation: never changes the existing guard or limits.
+    now = time.monotonic()
+    if now - self._residential_shadow_last >= 1.0:
+      self._residential_shadow_last = now
+      try:
+        fresh = (sm.seen['modelV2'] and sm.valid['modelV2'] and sm.alive['modelV2']
+                 and 0 <= now - sm.recv_time['modelV2'] <= 0.5)
+        widths = []
+        probs = []
+        if fresh:
+          md = sm['modelV2']
+          probs = [float(p) if math.isfinite(p) and 0 <= p <= 1 else None for p in md.laneLineProbs]
+          if len(md.roadEdges) == 2 and len(md.roadEdgeStds) == 2:
+            stds = list(md.roadEdgeStds)
+            if all(math.isfinite(x) and 0 <= x <= 0.5 for x in stds):
+              for left, right in zip(md.roadEdges[0].y[:5], md.roadEdges[1].y[:5]):
+                if math.isfinite(left) and math.isfinite(right) and left < right:
+                  widths.append(float(right - left))
+        candidate = len(widths) == 5 and all(2.0 <= w <= 5.8 for w in widths)
+        cloudlog.event("residential_geometry_shadow", model_fresh=bool(fresh),
+                       widths_m=widths, lane_probs=probs,
+                       narrow_geometry_candidate=candidate if len(widths) == 5 else None,
+                       centerline_present=None, residential_confirmed=None,
+                       existing_guard_active=self._residential_guard.active, allowed=False)
+      except Exception:
+        pass
 
     self.update_speed_limit_states()
 
