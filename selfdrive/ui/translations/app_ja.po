@@ -866,3 +866,383 @@ msgstr "✓ 登録済み"
 msgid "🔥 Firehose Mode 🔥"
 msgstr "🔥 Firehoseモード 🔥"
 
+
+# --- Comma 4 (mici) / sunnypilot Japanese UI additions ---
+msgid "toggles"
+msgstr "トグル設定"
+
+msgid "network"
+msgstr "ネットワーク"
+
+msgid "device"
+msgstr "デバイス"
+
+msgid "developer"
+msgstr "開発者"
+
+msgid "firehose"
+msgstr "Firehose"
+
+msgid "sunnylink"
+msgstr "sunnylink"
+
+msgid "models"
+msgstr "モデル"
+
+msgid "pair"
+msgstr "ペアリング"
+
+msgid "paired"
+msgstr "接続済み"
+
+msgid "subscribed"
+msgstr "契約中"
+
+msgid "upgrade to prime"
+msgstr "Primeへ更新"
+
+msgid "slide to exit always offroad"
+msgstr "スライドで通常復帰"
+
+msgid "disengage to enable always offroad"
+msgstr "常時オフロードには解除が必要"
+
+msgid "slide to force offroad"
+msgstr "スライドで強制オフロード"
+
+msgid "driving personality"
+msgstr "走行スタイル"
+
+msgid "aggressive"
+msgstr "アグレッシブ"
+
+msgid "standard"
+msgstr "標準"
+
+msgid "relaxed"
+msgstr "リラックス"
+
+msgid "experimental mode"
+msgstr "実験モード"
+
+msgid "use metric units"
+msgstr "メートル法 (km/h)"
+
+msgid "lane departure warnings"
+msgstr "車線逸脱警報"
+
+msgid "always-on driver monitor"
+msgstr "常時ドライバー監視"
+
+msgid "record & upload driver camera"
+msgstr "車内カメラ録画・送信"
+
+msgid "record & upload mic audio"
+msgstr "マイク音声録音・送信"
+
+msgid "enable sunnypilot"
+msgstr "sunnypilot 有効化"
+
+msgid "device ID"
+msgstr "デバイスID"
+
+msgid "serial"
+msgstr "シリアル"
+
+msgid "update sunnypilot"
+msgstr "更新を確認"
+
+msgid "download update"
+msgstr "更新をダウンロード"
+
+msgid "update now"
+msgstr "今すぐ更新"
+
+msgid "up to date"
+msgstr "最新です"
+
+msgid "failed to update"
+msgstr "更新に失敗"
+
+msgid "updater failed\nto respond"
+msgstr "更新サーバー\n応答なし"
+
+msgid "reset calibration"
+msgstr "校正リセット"
+
+msgid "reset"
+msgstr "リセット"
+
+msgid "uninstall sunnypilot"
+msgstr "アンインストール"
+
+msgid "uninstall"
+msgstr "削除"
+
+msgid "reboot"
+msgstr "再起動"
+
+msgid "power off"
+msgstr "電源オフ"
+
+msgid "slide to\n{}"
+msgstr "スライドして\n{}"
+
+msgid "Disengage to {}"
+msgstr "実行するには制御を解除してください（{}）"
+
+msgid "regulatory info"
+msgstr "法規・技適情報"
+
+msgid "driver\ncamera preview"
+msgstr "車内カメラ\nプレビュー"
+
+msgid "review\ntraining guide"
+msgstr "トレーニング\nガイド確認"
+
+msgid "terms &\nconditions"
+msgstr "利用規約"
+
+msgid "pair with comma connect"
+msgstr "comma connect とペアリング"
+
+msgid "SSH keys"
+msgstr "SSHキー"
+
+msgid "Not set"
+msgstr "未設定"
+
+msgid "Loading..."
+msgstr "読込中..."
+
+msgid "enter GitHub username..."
+msgstr "GitHubユーザー名を入力..."
+
+msgid "Please connect to Wi-Fi to fetch your key."
+msgstr "キー取得にはWi-Fi接続が必要です。"
+
+msgid "joystick debug mode"
+msgstr "ジョイスティック検証"
+
+msgid "longitudinal maneuver mode"
+msgstr "縦方向テストモード"
+
+msgid "lateral maneuver mode"
+msgstr "横方向テストモード"
+
+msgid "alpha longitudinal"
+msgstr "縦制御 (Alpha)"
+
+msgid "ui debug mode"
+msgstr "UIデバッグ表示"
+
+msgid "enable alpha\nlongitudinal"
+msgstr "縦制御(Alpha)\nを有効化"
+
+msgid "enabling alpha longitudinal"
+msgstr "縦制御 (Alpha) の有効化"
+
+msgid "scroll to continue"
+msgstr "スクロールして続行"
+
+msgid "WARNING: alpha longitudinal control may disable Automatic Emergency Braking (AEB)"
+msgstr "警告：Alpha縦制御を有効にすると衝突被害軽減ブレーキ(AEB)が無効になる場合があります。"
+
+msgid "On this car, openpilot defaults to the stock system's built-in ACC."
+msgstr "この車両では標準で純正ACCを使用します。"
+
+msgid "Enabling this will switch to openpilot longitudinal control."
+msgstr "有効にするとopenpilot側の縦方向制御に切り替わります。"
+
+msgid "Using Experimental mode is recommended with openpilot longitudinal control alpha."
+msgstr "Alpha縦制御では実験モードの併用を推奨します。"
+
+msgid "Changing this setting will restart openpilot if the car is powered on."
+msgstr "車両電源オン時に変更すると再起動します。"
+
+msgid "wi-fi"
+msgstr "Wi-Fi"
+
+msgid "not connected"
+msgstr "未接続"
+
+msgid "starting"
+msgstr "起動中"
+
+msgid "starting..."
+msgstr "起動中..."
+
+msgid "connecting..."
+msgstr "接続中..."
+
+msgid "obtaining IP..."
+msgstr "IP取得中..."
+
+msgid "enable tethering"
+msgstr "テザリング有効化"
+
+msgid "tethering password"
+msgstr "テザリングパスワード"
+
+msgid "enter password..."
+msgstr "パスワードを入力..."
+
+msgid "network usage"
+msgstr "データ通信扱い"
+
+msgid "enable roaming"
+msgstr "ローミング有効化"
+
+msgid "apn settings"
+msgstr "APN設定"
+
+msgid "edit"
+msgstr "編集"
+
+msgid "cellular metered"
+msgstr "モバイル従量制"
+
+msgid "enter APN..."
+msgstr "APNを入力..."
+
+msgid "forgetting..."
+msgstr "削除中..."
+
+msgid "tethering"
+msgstr "テザリング中"
+
+msgid "connected"
+msgstr "接続済み"
+
+msgid "not in range"
+msgstr "圏外"
+
+msgid "unsupported"
+msgstr "非対応"
+
+msgid "wrong password"
+msgstr "パスワード不一致"
+
+msgid "connect"
+msgstr "接続"
+
+msgid "slide to forget"
+msgstr "スライドして削除"
+
+msgid "searching for networks"
+msgstr "ネットワーク検索中"
+
+msgid "device id"
+msgstr "デバイスID"
+
+msgid "sponsor tier"
+msgstr "スポンサー枠"
+
+msgid "enable sunnylink"
+msgstr "sunnylink 有効化"
+
+msgid "backup settings"
+msgstr "設定バックアップ"
+
+msgid "restore settings"
+msgstr "設定を復元"
+
+msgid "sunnylink uploader"
+msgstr "sunnylink送信"
+
+msgid "thanks"
+msgstr "感謝"
+
+msgid "sponsor"
+msgstr "スポンサー"
+
+msgid "slide to restore"
+msgstr "スライドして復元"
+
+msgid "slide to backup"
+msgstr "スライドして保存"
+
+msgid "backing up"
+msgstr "保存中"
+
+msgid "backup"
+msgstr "バックアップ"
+
+msgid "failed"
+msgstr "失敗"
+
+msgid "settings backed up"
+msgstr "設定を保存しました"
+
+msgid "restoring"
+msgstr "復元中"
+
+msgid "restore"
+msgstr "復元"
+
+msgid "unable to restore"
+msgstr "復元できません"
+
+msgid "try again later."
+msgstr "後ほど再試行してください。"
+
+msgid "slide to restart"
+msgstr "スライドして再起動"
+
+msgid "no internet"
+msgstr "ネット未接続"
+
+msgid "please connect to WiFi & try again"
+msgstr "Wi-Fiに接続して再試行してください"
+
+msgid "sunnylink dongle id not found"
+msgstr "sunnylink ID未検出"
+
+msgid "please reboot & try again"
+msgstr "再起動して再試行してください"
+
+msgid "active model"
+msgstr "使用中モデル"
+
+msgid "cache size"
+msgstr "キャッシュ容量"
+
+msgid "select model"
+msgstr "モデル選択"
+
+msgid "cancel download"
+msgstr "ダウンロード中止"
+
+msgid "release models"
+msgstr "リリース版モデル"
+
+msgid "master models"
+msgstr "開発版モデル"
+
+msgid "favorites"
+msgstr "お気に入り"
+
+msgid "error"
+msgstr "エラー"
+
+msgid "download failed"
+msgstr "ダウンロード失敗"
+
+msgid "downloading"
+msgstr "ダウンロード中"
+
+msgid "progress"
+msgstr "進捗"
+
+msgid "no alerts"
+msgstr "警告なし"
+
+msgid "Please connect to Wi-Fi to complete initial pairing."
+msgstr "初回ペアリングにはWi-Fi接続が必要です。"
+
+msgid "Device must be registered with the comma.ai backend to pair."
+msgstr "ペアリングにはデバイス登録が必要です。"
+
+msgid "Please connect to Wi-Fi to update."
+msgstr "更新にはWi-Fi接続が必要です。"
+

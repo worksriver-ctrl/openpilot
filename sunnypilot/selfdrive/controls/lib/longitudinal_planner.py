@@ -16,6 +16,39 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist 
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
+import json
+import math
+import os
+from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.falconpilot.config import (
+  get_intersection_slowdown_profile,
+  get_uphill_assist_profile,
+)
+
+try:
+  from openpilot.sunnypilot.falconpilot import curve_radius
+except ImportError:
+  curve_radius = None
+
+try:
+  from openpilot.sunnypilot.falconpilot import stop_line
+except ImportError:
+  stop_line = None
+
+try:
+  from openpilot.sunnypilot.falconpilot import lane_warning
+except ImportError:
+  lane_warning = None
+
+try:
+  from openpilot.sunnypilot.falconpilot import narrow_warning
+except ImportError:
+  narrow_warning = None
+
+try:
+  from openpilot.sunnypilot.falconpilot import curve_db_reader
+except ImportError:
+  curve_db_reader = None
 
 DecState = custom.LongitudinalPlanSP.DynamicExperimentalControl.DynamicExperimentalControlState
 LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
@@ -50,6 +83,104 @@ class LongitudinalPlannerSP:
 
     long_enabled = sm['carControl'].enabled
     long_override = sm['carControl'].cruiseControl.override
+
+    isp_prof = get_intersection_slowdown_profile()
+    if isp_prof.mode != "off":
+      left_blinker = getattr(CS, 'leftBlinker', None)
+      right_blinker = getattr(CS, 'rightBlinker', None)
+      blinker_side = "left" if left_blinker else ("right" if right_blinker else None)
+      target_ms = isp_prof.target_kph / 3.6
+
+      # Intersection detection wiring: unknown state blocks active slowdown (unknown-safe)
+      intersection_status = "unknown"
+      allowed = False if intersection_status == "unknown" else True
+      reason = "blocked_unknown_intersection" if intersection_status == "unknown" else "intersection_confirmed"
+
+      if blinker_side and v_ego > target_ms:
+        cloudlog.event("intersection_slowdown_shadow",
+                       v_ego=v_ego,
+                       target=target_ms,
+                       side=blinker_side,
+                       intersection=intersection_status,
+                       allowed=allowed,
+                       reason=reason)
+
+    uha_prof = get_uphill_assist_profile()
+    if uha_prof.mode != "off" and v_ego < 3.0:
+      pitch_rad = None
+      sensors_ok = False
+      try:
+        dm = sm['deviceMotion']
+        pitch_rad = float(dm.orientationNED.y)
+        sensors_ok = bool(dm.sensorsOK)
+      except Exception:
+        pitch_rad = None
+        sensors_ok = False
+
+      if pitch_rad is not None:
+        clipped_pitch = max(-0.20, min(0.20, pitch_rad))
+        a_grade = 0.0 if abs(clipped_pitch) < 0.03 else 9.81 * math.sin(clipped_pitch)
+      else:
+        a_grade = 0.0
+
+      cloudlog.event("uphill_assist_shadow",
+                     pitch=pitch_rad,
+                     a_grade=a_grade,
+                     v_ego=v_ego,
+                     sensors_ok=sensors_ok)
+
+    if isp_prof.mode != "off" or uha_prof.mode != "off":
+      cloudlog.event("warning_modules_shadow",
+                     curve_radius=bool(curve_radius),
+                     stop_line=bool(stop_line),
+                     lane_warning=bool(lane_warning),
+                     narrow_warning=bool(narrow_warning),
+                     curve_db_reader=bool(curve_db_reader))
+
+    # Nav state shadow mode
+    try:
+      nav_path = "/data/falconpilot_nav.json"
+      if os.path.exists(nav_path):
+        with open(nav_path, "r", encoding="utf-8") as f:
+          nav_raw = json.load(f)
+        nav_obj = nav_raw.get("nav") if isinstance(nav_raw, dict) and isinstance(nav_raw.get("nav"), dict) else nav_raw
+        if isinstance(nav_obj, dict):
+          turn_dir = nav_obj.get("turn_direction") or nav_obj.get("direction")
+          dist = nav_obj.get("dist_m")
+          if dist is None:
+            dist = nav_obj.get("dist") or nav_obj.get("distance_m") or nav_obj.get("distance")
+          if turn_dir is not None or dist is not None:
+            dist_val = float(dist) if dist is not None else 0.0
+            lw_res = None
+            if lane_warning is not None and hasattr(lane_warning, "lane_warning"):
+              lw_res = lane_warning.lane_warning(turn_dir, dist_val, current_lane=0, lane_count=1)
+            cloudlog.event("nav_shadow",
+                           turn_direction=turn_dir,
+                           dist_m=dist_val,
+                           lane_warning=lw_res,
+                           warn=False)
+    except Exception:
+      pass
+
+    # Curve shadow mode
+    try:
+      gps = None
+      try:
+        gps = sm['gpsLocationExternal']
+      except Exception:
+        pass
+
+      if gps is not None:
+        lat = getattr(gps, 'latitude', None)
+        lon = getattr(gps, 'longitude', None)
+        cloudlog.event("curve_shadow",
+                       gps_available=bool(lat is not None and lon is not None),
+                       latitude=lat,
+                       longitude=lon,
+                       curve_db_reader=bool(curve_db_reader),
+                       db_available=False)
+    except Exception:
+      pass
 
     # Smart Cruise Control
     self.scc.update(sm, long_enabled, long_override, v_ego, a_ego, v_cruise)

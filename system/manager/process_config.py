@@ -201,4 +201,9 @@ if os.path.exists("../../third_party/copyparty/copyparty-sfx.py"):
   copyparty_args += ["-q"]
   procs += [NativeProcess("copyparty-sfx", "third_party/copyparty", ["./copyparty-sfx.py", *copyparty_args], and_(only_offroad, use_copyparty))]
 
+if os.path.exists("../../sunnypilot/falconpilot/falconpilot_api.py"):
+  procs += [PythonProcess("falconpilot_api", "sunnypilot.falconpilot.falconpilot_api", always_run, restart_if_crash=True)]
+if os.path.exists("/data/tailscale/tailscaled"):
+  procs += [PythonProcess("tailscaled", "sunnypilot.falconpilot.tailscale_daemon", always_run, restart_if_crash=True)]
+
 managed_processes = {p.name: p for p in procs}

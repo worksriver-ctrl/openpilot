@@ -12,6 +12,8 @@ from openpilot.common.constants import CV
 from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
+from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.falconpilot.config import ResidentialRoadGuard, get_limit_speed_follow_profile
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
@@ -73,6 +75,9 @@ class SpeedLimitResolver:
     self.speed_limit_final = 0.
     self.speed_limit_final_last = 0.
     self.speed_limit_offset = 0.
+    self._residential_guard = ResidentialRoadGuard()
+    self._residential_active_prev = False
+    self._residential_error_logged = False
 
   def update_speed_limit_states(self) -> None:
     self.speed_limit_final = self.speed_limit + self.speed_limit_offset
@@ -185,6 +190,73 @@ class SpeedLimitResolver:
     self.speed_limit, self.distance, self.source = self._resolve_limit_sources(sm)
     self.speed_limit_offset = self._get_speed_limit_offset()
 
+    # Japan 2026-09 residential road (no centerline) 30 km/h guard & zone-30 zero-plus-offset
+    try:
+      md = sm['modelV2']
+      centerline_prob = float(md.laneLineProbs[2]) if len(md.laneLineProbs) > 2 else None
+      road_width_m = (
+        abs(float(md.roadEdges[1].y[0]) - float(md.roadEdges[0].y[0]))
+        if len(md.roadEdges) >= 2 and len(md.roadEdges[0].y) > 0 and len(md.roadEdges[1].y) > 0
+        else None
+      )
+      # notify mode (default): the guard only detects; the limits come back unchanged
+      self.speed_limit, self.speed_limit_offset = self._residential_guard.apply(
+        self.speed_limit, self.speed_limit_offset, centerline_prob, road_width_m
+      )
+      if self._residential_guard.active != self._residential_active_prev:
+        self._residential_active_prev = self._residential_guard.active
+        cloudlog.event("falcon_residential_zone", active=self._residential_guard.active,
+                       centerline_prob=centerline_prob, road_width_m=road_width_m)
+    except Exception:
+      if not self._residential_error_logged:
+        self._residential_error_logged = True
+        cloudlog.exception("falcon_residential_zone_error")
+
     self.update_speed_limit_states()
+
+    lsf_prof = get_limit_speed_follow_profile()
+    if lsf_prof.mode != "off":
+      base_limit_kph = self.speed_limit_final * 3.6
+      if base_limit_kph > 0 and base_limit_kph < lsf_prof.max_speed_kph:
+        proposed_kph = min(base_limit_kph + lsf_prof.max_raise_kph, lsf_prof.max_speed_kph)
+
+        try:
+          lead_one = sm['radarState'].leadOne
+          lead_present = getattr(lead_one, 'present', getattr(lead_one, 'status', False))
+        except Exception:
+          lead_present = None
+
+        # Item 4 safety conditions wiring: any unknown condition blocks speed raise (unknown-safe fail-closed)
+        curve_status = "unknown"
+        narrow_status = "unknown"
+        rain_status = "unknown"
+        night_status = "unknown"
+        intersection_status = "unknown"
+
+        has_unknown = (curve_status == "unknown" or narrow_status == "unknown" or
+                       rain_status == "unknown" or night_status == "unknown" or
+                       intersection_status == "unknown")
+
+        if has_unknown:
+          allowed = False
+          reason = "blocked_unknown_conditions"
+        elif not lead_present:
+          allowed = False
+          reason = "blocked_no_lead"
+        else:
+          allowed = True
+          reason = "allowed_all_conditions_clear"
+
+        cloudlog.event("limit_speed_follow_shadow",
+                       current_limit_kph=base_limit_kph,
+                       proposed_limit_kph=proposed_kph,
+                       lead_present=lead_present,
+                       curve=curve_status,
+                       narrow=narrow_status,
+                       rain=rain_status,
+                       night=night_status,
+                       intersection=intersection_status,
+                       allowed=allowed,
+                       reason=reason)
 
     self.frame += 1

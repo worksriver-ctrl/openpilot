@@ -7,6 +7,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
+from openpilot.sunnypilot.falconpilot.config import get_curve_profile
 from openpilot.sunnypilot.navd.helpers import coordinate_from_param, Coordinate
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
 
@@ -18,14 +19,9 @@ ENABLED_STATES = (MapState.enabled, MapState.overriding, *ACTIVE_STATES)
 R = 6373000.0  # approximate radius of earth in meters
 TO_RADIANS = math.pi / 180
 TO_DEGREES = 180 / math.pi
-TARGET_JERK = -0.6  # m/s^3 There's some jounce limits that are not consistent so we're fudging this some
+TARGET_JERK = -0.45  # m/s^3 (JP tuning: -0.6 -> -0.45)
 TARGET_ACCEL = -1.2  # m/s^2 should match up with the long planner limit
-TARGET_OFFSET = 1.0  # seconds - This controls how soon before the curve you reach the target velocity. It also helps
-                     # reach the target velocity when inaccuracies in the distance modeling logic would cause overshoot.
-                     # The value is multiplied against the target velocity to determine the additional distance. This is
-                     # done to keep the distance calculations consistent but results in the offset actually being less
-                     # time than specified depending on how much of a speed differential there is between v_ego and the
-                     # target velocity.
+TARGET_OFFSET = 2.0  # seconds (JP tuning: 1.0 -> 2.0)
 
 
 def velocities_from_param(param: str, params: Params):
@@ -87,6 +83,10 @@ class SmartCruiseControlMap:
     self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
     self.target_velocities = velocities_from_param("MapTargetVelocities", self.mem_params) or []
 
+    self._curve_profile = get_curve_profile()
+    self.target_jerk = self._curve_profile.target_jerk
+    self.target_offset = self._curve_profile.target_offset
+
   def get_v_target_from_control(self) -> float:
     if self.is_active:
       return max(self.v_target, MIN_V)
@@ -99,6 +99,9 @@ class SmartCruiseControlMap:
   def update_params(self):
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlMap")
+      self._curve_profile = get_curve_profile()
+      self.target_jerk = self._curve_profile.target_jerk
+      self.target_offset = self._curve_profile.target_offset
 
   def update_calculations(self) -> None:
     self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
@@ -142,13 +145,13 @@ class SmartCruiseControlMap:
       d = forward_distances[i]
 
       a_diff = (self.a_ego - TARGET_ACCEL)
-      accel_t = abs(a_diff / TARGET_JERK)
-      min_accel_v = calculate_velocity(accel_t, TARGET_JERK, self.a_ego, self.v_ego)
+      accel_t = abs(a_diff / self.target_jerk)
+      min_accel_v = calculate_velocity(accel_t, self.target_jerk, self.a_ego, self.v_ego)
 
       max_d = 0
       if tv > min_accel_v:
         # calculate time needed based on target jerk
-        a = 0.5 * TARGET_JERK
+        a = 0.5 * self.target_jerk
         b = self.a_ego
         c = self.v_ego - tv
         t_a = -1 * ((b**2 - 4 * a * c) ** 0.5 + b) / 2 * a
@@ -160,16 +163,16 @@ class SmartCruiseControlMap:
         if isinstance(t, complex):
           continue
 
-        max_d = max_d + calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
+        max_d = max_d + calculate_distance(t, self.target_jerk, self.a_ego, self.v_ego)
       else:
         t = accel_t
-        max_d = calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
+        max_d = calculate_distance(t, self.target_jerk, self.a_ego, self.v_ego)
 
         # calculate additional time needed based on target accel
         t = abs((min_accel_v - tv) / TARGET_ACCEL)
         max_d += calculate_distance(t, 0, TARGET_ACCEL, min_accel_v)
 
-      if d < max_d + tv * TARGET_OFFSET:
+      if d < max_d + tv * self.target_offset:
         valid_velocities.append((float(tv), tlat, tlon))
 
     # Find the smallest velocity we need to adjust for
