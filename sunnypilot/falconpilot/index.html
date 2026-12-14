@@ -546,6 +546,11 @@
           <button class="seg-btn" style="width:auto;padding:0 16px;" onclick="pingComma()">接続・読込</button>
         </div>
         <div class="hint">※車載 Wi-Fi / テザリングまたは Tailscale 経由で Comma 4 と同じネットワークに接続してください。</div>
+        <div class="input-row" style="margin-top:12px;">
+          <input class="text-input" type="text" id="pairingCode" placeholder="ペアリングコード（本体の Falcon Pairing 画面）" autocomplete="off" />
+          <button class="seg-btn" style="width:auto;padding:0 16px;" onclick="claimPairing()">ペアリング</button>
+        </div>
+        <div class="hint" id="pairingHint">※初回は本体の設定「Falcon Pairing」でQRを表示し、スマホアプリで読み取るか、コードをここに入力してください。</div>
       </div>
 
       <!-- Quick Category Navigation -->
@@ -967,7 +972,7 @@
 
         <div class="control-group">
           <div class="label-row"><span>Falcon Pilot API トークン (FalconPilotApiToken)</span></div>
-          <input class="text-input" type="password" id="pFalconPilotApiToken" placeholder="未設定時は認証フリー（LAN内のみ推奨）" />
+          <input class="text-input" type="password" id="pFalconPilotApiToken" placeholder="旧トークン（移行用・明示的に有効化した場合のみ有効）" />
         </div>
       </div>
 
@@ -1219,6 +1224,98 @@
       return host;
     }
 
+    // --- Falcon pairing auth ---
+    // Token issued by POST /pair/claim. Browser version keeps it in
+    // sessionStorage, NOT localStorage: it is cleared when the tab/
+    // browser closes, so a plaintext token does not persist on disk
+    // (re-pairing after a browser restart is acceptable; the phone
+    // app is the primary client). Sent as X-Falcon-Token on API calls.
+    localStorage.removeItem('falcon_api_token');  // migrate: drop old plaintext copy
+    function getFalconToken() {
+      return sessionStorage.getItem('falcon_api_token') || '';
+    }
+
+    // The token must never leak to another host: the connection host
+    // comes from a free-text input (and localStorage), so a tampered
+    // value could otherwise exfiltrate it. Attach the token ONLY to
+    // the exact origin recorded at pairing time, and only when that
+    // host is loopback / private-LAN / mDNS / Tailscale CGNAT. There
+    // is no exception for "no paired origin recorded" (a token
+    // without one is never sent; re-pair instead) and no blanket
+    // same-origin allowance: same-origin counts only when it is the
+    // paired origin.
+    function isPrivateHost(hostname) {
+      const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+      if (h === 'localhost' || h.endsWith('.local')) return true;
+      if (h.includes(':') && (h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd'))) return true;
+      const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+      if (!m) return false;
+      const a = Number(m[1]), b = Number(m[2]);
+      if ([a, b, Number(m[3]), Number(m[4])].some(n => n > 255)) return false;
+      return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) ||
+             (a === 192 && b === 168) || (a === 169 && b === 254) ||
+             (a === 100 && b >= 64 && b <= 127);  // Tailscale CGNAT
+    }
+
+    function isTrustedTokenTarget(url) {
+      let target;
+      try { target = new URL(url, window.location.href); } catch (e) { return false; }
+      if (target.protocol !== 'http:' && target.protocol !== 'https:') return false;
+      if (target.pathname === '/pair/claim') return false;  // never send a token to claim
+      if (!isPrivateHost(target.hostname)) return false;
+      const pairedOrigin = sessionStorage.getItem('falcon_paired_origin') || '';
+      if (!pairedOrigin) return false;  // no paired device recorded: never send
+      return target.origin === pairedOrigin;
+    }
+
+    function showPairingGuidance() {
+      const hint = document.getElementById('pairingHint');
+      if (hint) hint.textContent = '⚠️ 未ペアリングです。本体の設定「Falcon Pairing」でQRを表示し、スマホアプリで読み取るか、コードを入力してペアリングしてください。';
+      logStatus('認証エラー（401）: ペアリングが必要です。本体の Falcon Pairing 画面を開いてください。');
+    }
+
+    async function apiFetch(url, options = {}) {
+      const headers = { ...(options.headers || {}) };
+      delete headers['X-Falcon-Token'];  // only apiFetch may attach it, after the target check
+      const token = getFalconToken();
+      if (token && isTrustedTokenTarget(url)) headers['X-Falcon-Token'] = token;
+      // Never follow redirects: fetch would otherwise forward the
+      // X-Falcon-Token header to the redirect target, which has not
+      // passed the paired-origin check above. A redirect response
+      // rejects (TypeError) and is treated as an error by callers.
+      const res = await fetch(url, { ...options, headers, redirect: 'error' });
+      if (res.status === 401) showPairingGuidance();
+      return res;
+    }
+
+    async function claimPairing() {
+      const host = getHost();
+      const code = (document.getElementById('pairingCode').value || '').trim();
+      if (!host || !code) {
+        logStatus('ペアリングコードを入力してください。');
+        return;
+      }
+      try {
+        const res = await apiFetch(`${host}/pair/claim`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code, device_name: 'browser' })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.token) {
+          logStatus('ペアリング失敗: コードが無効か期限切れです。本体画面で新しいQRを表示してください。');
+          return;
+        }
+        sessionStorage.setItem('falcon_api_token', data.token);
+        try { sessionStorage.setItem('falcon_paired_origin', new URL(host).origin); } catch (e) {}
+        document.getElementById('pairingCode').value = '';
+        logStatus('ペアリング完了しました。');
+        pingComma();
+      } catch (e) {
+        logStatus('ペアリング失敗: ' + e.message);
+      }
+    }
+
     function logStatus(msg) {
       const now = new Date().toLocaleTimeString('ja-JP');
       const formatted = `[${now}] ${msg}`;
@@ -1300,8 +1397,8 @@
       document.getElementById('easyStatusText').textContent = `「${p.name}」を設定しています...`;
       try {
         const [r1, r2] = await Promise.all([
-          fetch(`${host}/api/config`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p.cfg) }),
-          fetch(`${host}/api/device`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p.dev) })
+          apiFetch(`${host}/api/config`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p.cfg) }),
+          apiFetch(`${host}/api/device`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p.dev) })
         ]);
         if (!r1.ok || !r2.ok) throw new Error('停車中（Pレンジ）か確認してください');
         applyLoadedConfig(p.cfg);
@@ -1472,7 +1569,7 @@
       document.getElementById('infoHostDisplay').textContent = host || '未指定';
       logStatus(`接続確認中: ${host}/api/status ...`);
       try {
-        const res = await fetch(`${host}/api/status`, { method: 'GET' });
+        const res = await apiFetch(`${host}/api/status`, { method: 'GET' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const statusData = await res.json();
 
@@ -1486,8 +1583,8 @@
         }
 
         const [cfgRes, devRes] = await Promise.all([
-          fetch(`${host}/api/config`, { method: 'GET' }),
-          fetch(`${host}/api/device`, { method: 'GET' })
+          apiFetch(`${host}/api/config`, { method: 'GET' }),
+          apiFetch(`${host}/api/device`, { method: 'GET' })
         ]);
         if (cfgRes.ok) {
           const cfgData = await cfgRes.json();
@@ -1532,7 +1629,7 @@
       const host = getHost();
       const payload = collectPayload();
       try {
-        const res = await fetch(`${host}/api/config`, {
+        const res = await apiFetch(`${host}/api/config`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -1561,7 +1658,7 @@
         RecordAudio: document.getElementById('pRecordAudio').checked
       };
       try {
-        const res = await fetch(`${host}/api/device`, {
+        const res = await apiFetch(`${host}/api/device`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -1590,7 +1687,7 @@
         SpeedLimitValueOffset: offset
       };
       try {
-        const res = await fetch(`${host}/api/device`, {
+        const res = await apiFetch(`${host}/api/device`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(devPayload)
@@ -1600,7 +1697,7 @@
         applyLoadedDevice(data);
 
         // Also persist residential zone in config
-        await fetch(`${host}/api/config`, {
+        await apiFetch(`${host}/api/config`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(collectPayload())
@@ -1634,7 +1731,7 @@
         GithubUsername: document.getElementById('pGithubUsername').value.trim()
       };
       try {
-        const res = await fetch(`${host}/api/device`, {
+        const res = await apiFetch(`${host}/api/device`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -1653,7 +1750,7 @@
     async function loadDeviceSettings() {
       const host = getHost();
       try {
-        const res = await fetch(`${host}/api/device`, { method: 'GET' });
+        const res = await apiFetch(`${host}/api/device`, { method: 'GET' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         applyLoadedDevice(data);
@@ -1671,7 +1768,7 @@
       const username = document.getElementById('pGithubUsername').value.trim();
       logStatus(username ? `GitHub (${username}) から SSH キーを取得中...` : 'SSH キーをクリア中...');
       try {
-        const res = await fetch(`${host}/api/device/action`, {
+        const res = await apiFetch(`${host}/api/device/action`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'fetch_ssh_keys', username })
@@ -1688,7 +1785,7 @@
       if (!confirm(`必ず停車中（Pレンジ）であることを確認してください。\n${confirmMsg}`)) return;
       const host = getHost();
       try {
-        const res = await fetch(`${host}/api/device/action`, {
+        const res = await apiFetch(`${host}/api/device/action`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action })
@@ -1705,7 +1802,7 @@
       const host = getHost();
       logStatus('周辺20kmの OSM 一時停止・信号データを取得中（10〜20秒ほどかかります）...');
       try {
-        const res = await fetch(`${host}/api/poi/update`, {
+        const res = await apiFetch(`${host}/api/poi/update`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ radius_m: 20000 })
@@ -1725,7 +1822,7 @@
       if (!confirm('停車中であることを確認してください。アップデート確認を実行しますか？')) return;
       const host = getHost();
       try {
-        const res = await fetch(`${host}/api/sync`, { method: 'POST' });
+        const res = await apiFetch(`${host}/api/sync`, { method: 'POST' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         logStatus('アップデート確認リクエストを送信しました。');
       } catch (e) {

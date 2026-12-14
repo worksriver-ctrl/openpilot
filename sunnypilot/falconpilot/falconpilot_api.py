@@ -7,6 +7,7 @@ import signal
 import socket
 import subprocess
 import threading
+import time
 import urllib.request
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +25,7 @@ try:
     get_uphill_assist_profile,
   )
   from openpilot.sunnypilot.falconpilot.map_lookahead import MapPoiLookahead, fetch_osm_pois
+  from openpilot.sunnypilot.falconpilot.pairing_auth import PairingAuth
 except Exception:
   from config import (  # type: ignore
     get_curve_profile,
@@ -35,8 +37,10 @@ except Exception:
     get_uphill_assist_profile,
   )
   from map_lookahead import MapPoiLookahead, fetch_osm_pois  # type: ignore
+  from pairing_auth import PairingAuth  # type: ignore
 
 _poi_lookahead = MapPoiLookahead()
+_pairing_auth = PairingAuth()
 
 HOST = os.getenv("FALCONPILOT_API_HOST", "0.0.0.0")
 PORT = int(os.getenv("FALCONPILOT_API_PORT", "8765"))
@@ -126,6 +130,10 @@ def _get_params():
 
 
 def _get_api_token() -> str | None:
+  # Legacy fixed token: disabled by default. It only works when the
+  # owner explicitly opts in for migration; QR pairing is the norm.
+  if os.getenv("FALCONPILOT_ALLOW_LEGACY_TOKEN") != "1":
+    return None
   env_token = os.getenv("FALCONPILOT_API_TOKEN")
   if env_token:
     return env_token
@@ -148,13 +156,125 @@ def _decode_str(val: Any, default: str = "") -> str:
 
 
 def _is_onroad() -> bool:
-  params = _get_params()
+  return _onroad_state() is True
+
+
+# deviceState is published at 2 Hz (cereal/services.py); a message
+# older than this is stale and must not confirm offroad.
+DEVICE_STATE_MAX_AGE_S = 3.0
+_device_sm: Any = None
+_cereal_missing = False
+_device_sm_lock = threading.Lock()
+
+
+def _load_messaging() -> Any:
+  from cereal import messaging
+  return messaging
+
+
+def _fresh_device_started() -> tuple[bool, bool | None]:
+  """(subscription available, started) from a fresh deviceState.
+
+  IsOnroad/IsOffroad params are only rewritten by manager on a
+  started transition, so a dead manager/thermald can leave a stale
+  "offroad" behind. deviceState.started is the live signal manager
+  itself derives those params from, so subscribe to it directly and
+  require a recent message.
+
+  The params-only fallback (available=False) is strictly limited to
+  a PC/dev environment where the top-level cereal package does not
+  exist at all. On a real device cereal is importable, so any
+  subscription failure -- broken messaging module, SubMaster
+  creation/update/read error, missing or stale message -- reports
+  available with started=None, which the caller treats as unknown
+  and blocks changes. There is deliberately no environment-variable
+  switch to disable this freshness check.
+  """
+  global _device_sm, _cereal_missing
+  with _device_sm_lock:
+    if _cereal_missing:
+      return (False, None)
+    try:
+      if _device_sm is None:
+        try:
+          messaging = _load_messaging()
+        except ModuleNotFoundError as e:
+          if e.name != "cereal":
+            # cereal exists but is broken (missing submodule or
+            # dependency): that is a device-side failure, not a PC.
+            return (True, None)
+          _cereal_missing = True
+          return (False, None)
+        _device_sm = messaging.SubMaster(["deviceState"], poll="deviceState")
+      _device_sm.update(0)
+      if not _device_sm.seen["deviceState"] or not _device_sm.valid["deviceState"]:
+        return (True, None)
+      if time.monotonic() - _device_sm.recv_time["deviceState"] > DEVICE_STATE_MAX_AGE_S:
+        return (True, None)
+      return (True, bool(_device_sm["deviceState"].started))
+    except Exception:
+      # Subscription broke on a device where cereal exists: unknown,
+      # never silently trust possibly-stale params. Do not cache the
+      # failure, so a recovered subscription is picked up again.
+      return (True, None)
+
+
+def _onroad_state(params: Any = None, device: tuple[bool, bool | None] | None = None) -> bool | None:
+  """True = onroad, False = offroad, None = unknown.
+
+  Fail-safe: a missing/unreadable IsOnroad must NOT read as offroad
+  (get_bool defaults to False for absent keys). Offroad is only
+  confirmed when IsOnroad exists and is False AND IsOffroad is True
+  (manager writes both together) AND a fresh deviceState agrees
+  started is False; anything else is unknown/onroad, which blocks
+  change operations. A stale or missing deviceState therefore
+  blocks changes instead of trusting possibly-stale params. The
+  only exception is a PC/dev environment without the cereal
+  package at all, where no live signal exists to subscribe to and
+  params alone decide (see _fresh_device_started).
+  """
   if params is None:
-    return False
-  try:
-    return bool(params.get_bool("IsOnroad"))
-  except Exception:
-    return False
+    params = _get_params()
+  params_state: bool | None = None
+  if params is not None:
+    try:
+      if params.get("IsOnroad") is not None:
+        if params.get_bool("IsOnroad"):
+          params_state = True
+        elif params.get("IsOffroad") is not None and params.get_bool("IsOffroad"):
+          params_state = False
+    except Exception:
+      params_state = None
+  if params_state is True:
+    return True
+  available, started = device if device is not None else _fresh_device_started()
+  if not available:
+    return params_state
+  if started is None:
+    return None  # stale/missing live signal: unknown, block changes
+  if started:
+    return True
+  # Fresh deviceState says not started; still require the params
+  # confirmation so a disagreement blocks instead of allowing.
+  return False if params_state is False else None
+
+
+# Paths reachable without a paired-device token. The UI page itself is
+# public; every /api/ endpoint requires authentication.
+PUBLIC_PATHS = {"/", "/index.html", "/health", "/pair/claim"}
+
+# Allowed while onroad (or when the onroad state is unknown): navigation
+# intake and status only. Everything else needs confirmed offroad.
+ONROAD_ALLOWED = {("GET", "/api/nav"), ("POST", "/api/nav"), ("GET", "/api/status")}
+
+
+def is_access_allowed(method: str, path: str, onroad: bool | None) -> bool:
+  if (method, path) in ONROAD_ALLOWED:
+    return True
+  if path in PUBLIC_PATHS and method in ("GET", "POST"):
+    # Pairing is offroad-only; the rest of the public paths are read-only.
+    return path != "/pair/claim" or onroad is False
+  return onroad is False
 
 
 def _get_git_branch() -> str:
@@ -247,6 +367,8 @@ def _fetch_github_ssh_keys(username: str) -> dict[str, Any]:
     raise RuntimeError("params_unavailable")
   uname = username.strip()
   if not uname:
+    if _onroad_state() is not False:
+      raise PermissionError("vehicle_is_onroad")
     params.remove("GithubUsername")
     params.remove("GithubSshKeys")
     return {"action": "ssh_keys_cleared"}
@@ -259,6 +381,9 @@ def _fetch_github_ssh_keys(username: str) -> dict[str, Any]:
     keys_text = resp.read().decode("utf-8", errors="ignore").strip()
   if not keys_text:
     raise ValueError("no_ssh_keys_found_for_user")
+  # The fetch can take seconds; re-check immediately before writing.
+  if _onroad_state() is not False:
+    raise PermissionError("vehicle_is_onroad")
   params.put("GithubUsername", uname)
   params.put("GithubSshKeys", keys_text)
   return {"action": "ssh_keys_updated", "username": uname, "key_count": len(keys_text.splitlines())}
@@ -293,7 +418,7 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
   def _send_cors_headers(self) -> None:
     self.send_header("Access-Control-Allow-Origin", "*")
     self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-    self.send_header("Access-Control-Allow-Headers", "Content-Type")
+    self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Falcon-Token")
 
   def _send_json(self, code: int, payload: dict[str, Any]) -> None:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -326,20 +451,41 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
 
 
   def _check_auth(self, path: str) -> bool:
-    if not path.startswith("/api/"):
-      return True
-    expected = _get_api_token()
-    if not expected:
+    if path in PUBLIC_PATHS:
       return True
     provided = self.headers.get("X-Falcon-Token", "")
-    if not hmac.compare_digest(expected, provided):
-      self._send_json(401, {"status": "error", "error": "unauthorized"})
-      return False
-    return True
+    if provided and _pairing_auth.verify(provided) is not None:
+      return True
+    # Legacy single token: only when explicitly enabled (migration).
+    expected = _get_api_token()
+    if expected and provided and hmac.compare_digest(expected, provided):
+      return True
+    self._send_json(401, {"status": "error", "error": "unauthorized"})
+    return False
+
+  def _check_access(self, method: str, path: str) -> bool:
+    if is_access_allowed(method, path, _onroad_state()):
+      return True
+    self._send_json(409, {"status": "error", "error": "vehicle_is_onroad"})
+    return False
+
+  def _recheck_offroad(self) -> bool:
+    """Re-verify offroad immediately before a change operation.
+
+    _check_access runs at request start, but body parsing/validation
+    (and, for some actions, network fetches) happens in between; the
+    vehicle may have started moving since. Unknown state also blocks.
+    """
+    if _onroad_state() is False:
+      return True
+    self._send_json(409, {"status": "error", "error": "vehicle_is_onroad"})
+    return False
 
   def do_GET(self) -> None:
     path = self.path.split("?", 1)[0]
     if not self._check_auth(path):
+      return
+    if not self._check_access("GET", path):
       return
 
     if path in ("/", "/index.html"):
@@ -412,15 +558,47 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
       })
       return
 
+    if path == "/api/auth/devices":
+      self._send_json(200, {"status": "ok", "devices": _pairing_auth.list_devices()})
+      return
+
     self._send_json(404, {"status": "error", "error": "not_found"})
 
   def do_POST(self) -> None:
     path = self.path.split("?", 1)[0]
     if not self._check_auth(path):
       return
+    if not self._check_access("POST", path):
+      return
 
-    if path != "/api/nav" and _is_onroad():
-      self._send_json(409, {"status": "error", "error": "vehicle_is_onroad"})
+    if path == "/pair/claim":
+      try:
+        payload = self._read_json_body()
+        if not isinstance(payload, dict):
+          raise ValueError("JSON object required")
+        if not self._recheck_offroad():
+          return
+        result = _pairing_auth.claim(str(payload.get("code", "")), str(payload.get("device_name", "")))
+        if result is None:
+          self._send_json(401, {"status": "error", "error": "invalid_or_expired_pairing_code"})
+          return
+        self._send_json(200, {"status": "ok", **result})
+      except Exception as e:
+        self._send_json(400, {"status": "error", "error": str(e)})
+      return
+
+    if path == "/api/auth/revoke":
+      try:
+        payload = self._read_json_body()
+        device_id = str(payload.get("device_id", "")) if isinstance(payload, dict) else ""
+        if not self._recheck_offroad():
+          return
+        if not _pairing_auth.revoke(device_id):
+          self._send_json(404, {"status": "error", "error": "device_not_found"})
+          return
+        self._send_json(200, {"status": "ok", "revoked": device_id})
+      except Exception as e:
+        self._send_json(400, {"status": "error", "error": str(e)})
       return
 
     if path == "/api/nav":
@@ -472,6 +650,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
         payload = self._read_json_body()
         if not isinstance(payload, dict):
           raise ValueError("JSON object required")
+        if not self._recheck_offroad():
+          return
         _save_config(payload)
         self._send_json(200, {
           "status": "ok",
@@ -494,6 +674,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
         payload = self._read_json_body()
         if not isinstance(payload, dict):
           raise ValueError("JSON object required")
+        if not self._recheck_offroad():
+          return
         updated = _apply_device_params(payload)
         info, values = _read_device_state()
         self._send_json(200, {
@@ -513,6 +695,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
         payload = self._read_json_body()
         if not isinstance(payload, dict):
           raise ValueError("JSON object required")
+        if not self._recheck_offroad():
+          return
         updated = _apply_device_params(payload)
         info, values = _read_device_state()
         self._send_json(200, {
@@ -535,6 +719,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
         params = _get_params()
         if params is None:
           self._send_json(503, {"status": "error", "error": "params_unavailable"})
+          return
+        if not self._recheck_offroad():
           return
 
         if action == "reset_calibration":
@@ -560,6 +746,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
           return
 
         self._send_json(400, {"status": "error", "error": f"unknown_action: {action}"})
+      except PermissionError:
+        self._send_json(409, {"status": "error", "error": "vehicle_is_onroad"})
       except Exception as e:
         self._send_json(400, {"status": "error", "error": str(e)})
       return
@@ -591,6 +779,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
         if lat is None or lon is None:
           self._send_json(400, {"status": "error", "error": "gps_position_unavailable"})
           return
+        if not self._recheck_offroad():
+          return
 
         res = fetch_osm_pois(float(lat), float(lon), radius_m=radius_m)
         _poi_lookahead.reload_if_changed()
@@ -600,6 +790,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
       return
 
     if path == "/api/sync":
+      if not self._recheck_offroad():
+        return
       try:
         # Trigger sunnypilot's built-in updater check safely (offroad only)
         subprocess.run(["pkill", "-SIGUSR1", "-f", "system.updated.updated"], check=False)
@@ -612,6 +804,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
       params = _get_params()
       if params is None:
         self._send_json(503, {"status": "error", "error": "params_unavailable"})
+        return
+      if not self._recheck_offroad():
         return
       try:
         params.put_bool("DoReboot", True)
@@ -647,8 +841,8 @@ def _run_udp_discovery_responder(stop_event: threading.Event) -> None:
 
 
 def main() -> None:
-  if _get_api_token() is None:
-    print("WARNING: No FALCONPILOT_API_TOKEN or FalconPilotApiToken configured. API is unprotected!")
+  if _get_api_token() is None and not _pairing_auth.list_devices():
+    print("No paired devices yet. Pair a phone via the Falcon Pairing QR code on the device.")
   server = ReusableThreadingHTTPServer((HOST, PORT), FalconPilotHandler)
   stop_event = threading.Event()
   udp_thread = threading.Thread(target=_run_udp_discovery_responder, args=(stop_event,), daemon=True)
