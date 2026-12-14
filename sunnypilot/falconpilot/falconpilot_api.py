@@ -69,6 +69,13 @@ def _save_nav_state(state: dict[str, Any]) -> None:
   global _nav_state
   _nav_state = dict(state)
   try:
+    import time
+    _nav_state['received_monotonic'] = time.monotonic()
+    _nav_state['received_boot_id'] = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+  except OSError:
+    _nav_state.pop('received_monotonic', None)
+    _nav_state.pop('received_boot_id', None)
+  try:
     NAV_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = NAV_PATH.with_suffix(".tmp")
     tmp_path.write_text(json.dumps(_nav_state, ensure_ascii=False, indent=2), encoding="utf-8")

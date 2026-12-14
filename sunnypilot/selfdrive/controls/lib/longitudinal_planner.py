@@ -94,8 +94,25 @@ class LongitudinalPlannerSP:
 
       # Intersection detection wiring: unknown state blocks active slowdown (unknown-safe)
       intersection_status = "unknown"
-      allowed = False if intersection_status == "unknown" else True
-      reason = "blocked_unknown_intersection" if intersection_status == "unknown" else "intersection_confirmed"
+      reason = "missing_or_invalid_nav"
+      nav_age = None
+      try:
+        with open("/data/falconpilot_nav.json", encoding="utf-8") as f:
+          nav = json.load(f)
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as f:
+          boot_id = f.read().strip()
+        nav_age = time.monotonic() - float(nav["received_monotonic"])
+        distance = float(nav["dist_m"])
+        if (boot_id and nav["received_boot_id"] == boot_id and
+            0 <= nav_age <= 3.0 and math.isfinite(distance) and 0 <= distance <= 100.0 and
+            bool(left_blinker) != bool(right_blinker) and nav["turn_direction"] == blinker_side):
+          intersection_status = "nav_turn_candidate"
+          reason = "unconfirmed_intersection_candidate"
+        else:
+          reason = "nav_stale_or_turn_mismatch"
+      except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        pass
+      allowed = False
 
       if blinker_side and v_ego > target_ms:
         cloudlog.event("intersection_slowdown_shadow",
@@ -104,6 +121,7 @@ class LongitudinalPlannerSP:
                        side=blinker_side,
                        intersection=intersection_status,
                        allowed=allowed,
+                       nav_age=nav_age if nav_age is not None and math.isfinite(nav_age) else None,
                        reason=reason)
 
     uha_prof = get_uphill_assist_profile()
