@@ -5,6 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import time
+import math
 
 import cereal.messaging as messaging
 from cereal import custom
@@ -232,20 +233,37 @@ class SpeedLimitResolver:
         rain_status = "unknown"
         night_status = "unknown"
         intersection_status = "unknown"
+        try:
+          now = time.monotonic()
+          if (sm.seen['modelV2'] and sm.valid['modelV2'] and sm.alive['modelV2']
+              and 0 <= now - sm.recv_time['modelV2'] <= 0.5):
+            md = sm['modelV2']
+            rates = list(md.orientationRate.z)
+            speeds = list(md.velocity.x)
+            if rates and len(rates) == len(speeds) and all(math.isfinite(x) for x in rates + speeds):
+              if max(abs(r * v) for r, v in zip(rates, speeds)) >= 1.0:
+                curve_status = "candidate"
+            if len(md.roadEdges) >= 2 and len(md.roadEdgeStds) >= 2:
+              width = abs(float(md.roadEdges[1].y[0]) - float(md.roadEdges[0].y[0]))
+              if math.isfinite(width) and 0 < width < 3.5:
+                narrow_status = "candidate"
+          if (sm.seen['carState'] and sm.valid['carState'] and sm.alive['carState']
+              and 0 <= now - sm.recv_time['carState'] <= 0.5):
+            cs = sm['carState']
+            if cs.leftBlinker or cs.rightBlinker:
+              intersection_status = "turn_signal_candidate"
+          if not (sm.seen['radarState'] and sm.valid['radarState'] and sm.alive['radarState']
+                  and 0 <= now - sm.recv_time['radarState'] <= 0.5):
+            lead_present = None
+        except Exception:
+          pass
 
         has_unknown = (curve_status == "unknown" or narrow_status == "unknown" or
                        rain_status == "unknown" or night_status == "unknown" or
                        intersection_status == "unknown")
 
-        if has_unknown:
-          allowed = False
-          reason = "blocked_unknown_conditions"
-        elif not lead_present:
-          allowed = False
-          reason = "blocked_no_lead"
-        else:
-          allowed = True
-          reason = "allowed_all_conditions_clear"
+        allowed = False
+        reason = "blocked_unknown_conditions" if has_unknown else "shadow_only" 
 
         cloudlog.event("limit_speed_follow_shadow",
                        current_limit_kph=base_limit_kph,
