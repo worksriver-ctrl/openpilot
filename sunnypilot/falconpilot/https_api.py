@@ -150,10 +150,16 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200, {"pending": True})
       cert = enroll(self.server.session, code, pem, self.server.directory)
       self.reply(200, {"certificate": cert})
+    except EnrollmentRejected as exc:
+      self.reply(403, {"error": str(exc)})
     except PermissionError:
       self.reply(403, {"error": "approval_required"})
     except (ValueError, TypeError, OSError, KeyError):
       self.reply(400, {"error": "invalid_request"})
+
+
+class EnrollmentRejected(PermissionError):
+  pass
 
 
 class RemoteSession:
@@ -161,7 +167,11 @@ class RemoteSession:
     self.path, self.uid, self.offroad = path, uid, offroad
 
   def request(self, code, digest):
-    return self.offroad() and call(self.path, "request", code, digest, self.uid)
+    if not self.offroad():
+      raise EnrollmentRejected("offroad_unavailable")
+    if not call(self.path, "request", code, digest, self.uid):
+      raise EnrollmentRejected("ipc_or_session_rejected")
+    return True
 
   def consume(self, code, digest):
     return self.offroad() and call(self.path, "consume", code, digest, self.uid)
