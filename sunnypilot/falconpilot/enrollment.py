@@ -43,9 +43,12 @@ def enroll(session, code, pem, directory):
     raise ValueError('CA mismatch')
   cert = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Falcon phone')]))
           .issuer_name(ca.subject).public_key(csr.public_key()).serial_number(x509.random_serial_number())
-          .not_valid_before(now).not_valid_after(min(now + datetime.timedelta(days=365), ca.not_valid_after))
+          .not_valid_before(max(now - datetime.timedelta(minutes=5), ca.not_valid_before)).not_valid_after(min(now + datetime.timedelta(days=365), ca.not_valid_after))
           .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
           .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+          .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
+          .add_extension(x509.SubjectKeyIdentifier.from_public_key(csr.public_key()), critical=False)
+          .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca.public_key()), critical=False)
           .sign(key, hashes.SHA256()))
   if not session.offroad():
     raise PermissionError('offroad required')
