@@ -24,7 +24,7 @@ class FalconPairingDialog(NavWidget):
     super().__init__()
     self.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
     self.texture = None
-    self.status = "Connect to Wi-Fi and reopen"
+    self.status = "Wi-Fiに接続して再表示"
     try:
       directory = Path("/data/falconpilot")
       payload = "falconpilot://pair?" + urlencode({
@@ -43,7 +43,7 @@ class FalconPairingDialog(NavWidget):
       img.mipmaps = 1
       img.format = rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
       self.texture = rl.load_texture_from_image(img)
-      self.status = "Scan QR to connect"
+      self.status = "QRコードで接続"
     except (OSError, ValueError):
       pass
 
@@ -60,5 +60,5 @@ class FalconPairingDialog(NavWidget):
     x = rect.x + size + 24
     rl.draw_text_ex(gui_app.font(FontWeight.BOLD), self.status,
                     rl.Vector2(x, rect.y + 24), 24, 0, rl.WHITE)
-    rl.draw_text_ex(gui_app.font(FontWeight.BOLD), "Keep QR private",
+    rl.draw_text_ex(gui_app.font(FontWeight.BOLD), "QRコードは共有しないでください",
                     rl.Vector2(x, rect.y + 65), 22, 0, rl.WHITE)
