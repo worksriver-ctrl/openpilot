@@ -29,7 +29,7 @@ class FalconPairingDialog(NavWidget):
     self.texture = None
     self._settings_sound = None
     self._next_sound_poll = 0.0
-    self.status = "Wi-Fiに接続して再表示"
+    self.status = "Wi-Fi接続後に開き直してください"
     try:
       directory = Path("/data/falconpilot")
       payload = "falconpilot://pair?" + urlencode({
@@ -48,7 +48,7 @@ class FalconPairingDialog(NavWidget):
       img.mipmaps = 1
       img.format = rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
       self.texture = rl.load_texture_from_image(img)
-      self.status = "QRコードで接続"
+      self.status = "スマートフォンでQRコードを読み取る"
     except (OSError, ValueError):
       pass
 
@@ -97,7 +97,17 @@ class FalconPairingDialog(NavWidget):
     if self.texture is not None and self.texture.id:
       rl.draw_texture_ex(self.texture, rl.Vector2(rect.x + 12, rect.y + 20), 0, size / self.texture.height, rl.WHITE)
     x = rect.x + size + 24
+    y = rect.y + 24
+    accent = rl.Color(60, 190, 240, 255)
+    rl.draw_triangle(rl.Vector2(x, y), rl.Vector2(x + 16, y + 30),
+                     rl.Vector2(x + 32, y + 8), accent)
+    rl.draw_triangle(rl.Vector2(x + 32, y + 8), rl.Vector2(x + 16, y + 30),
+                     rl.Vector2(x + 48, y), accent)
+    rl.draw_text_ex(gui_app.font(FontWeight.BOLD), "Falcon Pilot",
+                    rl.Vector2(x + 56, y), 28, 0, rl.WHITE)
+    rl.draw_text_ex(gui_app.font(FontWeight.BOLD), "スマートフォン接続",
+                    rl.Vector2(x, y + 34), 20, 0, rl.WHITE)
     rl.draw_text_ex(gui_app.font(FontWeight.BOLD), self.status,
-                    rl.Vector2(x, rect.y + 24), 24, 0, rl.WHITE)
+                    rl.Vector2(x, rect.y + 82), 20, 0, rl.WHITE)
     rl.draw_text_ex(gui_app.font(FontWeight.BOLD), "QRコードは共有しないでください",
-                    rl.Vector2(x, rect.y + 65), 22, 0, rl.WHITE)
+                    rl.Vector2(x, rect.y + 112), 18, 0, rl.WHITE)
