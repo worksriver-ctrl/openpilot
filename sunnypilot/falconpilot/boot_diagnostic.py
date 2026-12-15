@@ -152,6 +152,12 @@ def server_fingerprint(directory):
   return hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
 
 
+def generate_pairing_code():
+  import secrets
+  import time
+  return secrets.token_hex(16), time.monotonic() + 300
+
+
 def main():
   from openpilot.common.swaglog import cloudlog
   cloudlog.info("Falcon Pilot boot test 04: diagnostic initialized")
@@ -169,6 +175,8 @@ def main():
   cloudlog.info("Falcon Pilot boot test 12: credentials=%s", status)
   if status == "loaded":
     cloudlog.info("Falcon Pilot boot test 14: server fingerprint=%s", server_fingerprint(Path("/data/falconpilot/tls")))
+    code, expires = generate_pairing_code()
+    cloudlog.info("Falcon Pilot boot test 15: pairing code generated=%s", len(code) == 32 and expires > 0)
 
 
 if __name__ == "__main__":
