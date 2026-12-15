@@ -1,5 +1,8 @@
 """Standalone HTTPS service; no vehicle-control interfaces."""
 import json
+import hmac
+import secrets
+import stat
 import logging
 import os
 import ssl
@@ -10,9 +13,29 @@ from contextlib import ExitStack
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-from .approval_ipc import call_diagnostic, IPCRejected
 from .boot_diagnostic import build_tls_context, load_tls_credentials
-from .enrollment import parse, enroll, read_private
+
+
+def pairing_token(directory):
+  path = directory / "pairing.token"
+  try:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+  except FileExistsError:
+    pass
+  else:
+    with os.fdopen(fd, "w") as stream:
+      stream.write(secrets.token_hex(32))
+      stream.flush()
+      os.fsync(stream.fileno())
+  fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+  with os.fdopen(fd, "r") as stream:
+    info = os.fstat(stream.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.geteuid():
+      raise PermissionError("unsafe token file")
+    token = stream.read(65)
+  if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
+    raise ValueError("invalid token")
+  return token
 
 
 class Settings:
@@ -104,17 +127,21 @@ class Handler(BaseHTTPRequestHandler):
     self.end_headers()
     self.wfile.write(data)
 
+  def authorized(self):
+    headers = self.headers.get_all("Authorization", [])
+    return len(headers) == 1 and hmac.compare_digest(headers[0].encode("utf-8"), ("Bearer " + self.server.token).encode("ascii"))
+
   def do_GET(self):
-    if self.server.enrollment_only or not self.connection.getpeercert():
+    if not self.authorized():
       return self.reply(403, {"error": "forbidden"})
     if self.path == "/api/settings":
       return self.settings_request(False)
     if self.path != "/api/status":
       return self.reply(404, {"error": "not_found"})
-    self.reply(200, {"enabled": False, "transport": "mtls"})
+    self.reply(200, {"enabled": False, "transport": "bearer"})
 
   def do_PUT(self):
-    if self.server.enrollment_only or not self.connection.getpeercert():
+    if not self.authorized():
       return self.reply(403, {"error": "forbidden"})
     if self.path != "/api/settings":
       return self.reply(404, {"error": "not_found"})
@@ -154,66 +181,19 @@ class Handler(BaseHTTPRequestHandler):
       self.reply(503, {"error": "settings_unavailable"})
 
   def do_POST(self):
-    if not self.server.enrollment_only or self.path not in ("/api/enroll/request", "/api/enroll/finish"):
-      return self.reply(405, {"error": "method_not_allowed"})
-    try:
-      if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
-        raise ValueError("invalid framing")
-      size = int(self.headers["Content-Length"])
-      if not 0 < size <= 20000:
-        raise ValueError("invalid length")
-      body = json.loads(self.rfile.read(size))
-      if type(body) is not dict or set(body) != {"code", "csr"}:
-        raise ValueError("invalid body")
-      code, pem = body["code"], body["csr"]
-      _, digest = parse(pem)
-      if self.path.endswith("/request"):
-        if not self.server.session.request(code, digest):
-          raise PermissionError()
-        return self.reply(200, {"pending": True})
-      cert = enroll(self.server.session, code, pem, self.server.directory)
-      self.reply(200, {"certificate": cert})
-    except (EnrollmentRejected, IPCRejected) as exc:
-      self.reply(403, {"error": str(exc)})
-    except PermissionError:
-      self.reply(403, {"error": "approval_required"})
-    except (ValueError, TypeError, OSError, KeyError):
-      self.reply(400, {"error": "invalid_request"})
+    self.reply(405, {"error": "method_not_allowed"})
 
 
-class EnrollmentRejected(PermissionError):
-  pass
-
-
-class RemoteSession:
-  def __init__(self, path, uid, offroad):
-    self.path, self.uid, self.offroad = path, uid, offroad
-
-  def request(self, code, digest):
-    if not self.offroad():
-      raise EnrollmentRejected("offroad_unavailable")
-    return call_diagnostic(self.path, "request", code, digest, self.uid)
-
-  def consume(self, code, digest):
-    if not self.offroad():
-      raise EnrollmentRejected("offroad_unavailable")
-    return call_diagnostic(self.path, "consume", code, digest, self.uid)
-
-
-def make_server(address, directory, enrollment_only=False, session=None, settings=None):
+def make_server(address, directory, settings=None):
   if load_tls_credentials(directory) != "loaded":
     raise RuntimeError("TLS credentials unavailable")
-  context = build_tls_context()
+  context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+  context.minimum_version = ssl.TLSVersion.TLSv1_2
   context.load_cert_chain(str(directory / "server.pem"), str(directory / "server.key"), password=b"")
-  context.load_verify_locations(cadata=read_private(directory, "client-ca.pem").decode("ascii"))
-  if enrollment_only:
-    if session is None:
-      raise RuntimeError("approval IPC required")
-    read_private(directory, "client-ca.key")
-    context.verify_mode = ssl.CERT_NONE
   server = Server(address, Handler, bind_and_activate=False)
   server.context, server.directory = context, directory
-  server.enrollment_only, server.session = enrollment_only, session
+  server.enrollment_only = False
+  server.token = pairing_token(directory.parent)
   server.settings = settings
   try:
     server.server_bind()
@@ -225,41 +205,10 @@ def make_server(address, directory, enrollment_only=False, session=None, setting
 
 
 def main():
-  from cereal import messaging
-
-  sm = messaging.SubMaster(["deviceState"])
-  lock = threading.Lock()
-
-  def offroad():
-    with lock:
-      try:
-        sm.update(0)
-        age = time.monotonic() - sm.logMonoTime["deviceState"] / 1e9
-        return (sm.seen["deviceState"] and sm.valid["deviceState"]
-                and sm.alive["deviceState"] and 0 <= age <= 2
-                and not sm["deviceState"].started)
-      except Exception:
-        return False
-
   directory = Path("/data/falconpilot/tls")
-  session = RemoteSession(Path("/data/falconpilot/ipc/approval.sock"), os.geteuid(), offroad)
-  with ExitStack() as stack:
-    enrollment = stack.enter_context(make_server(("0.0.0.0", 8444), directory, True, session))
-    status = stack.enter_context(make_server(("0.0.0.0", 8443), directory,
-                                             settings=Settings(Path("/data/falconpilot/settings.json"), offroad)))
-    threads = []
-    try:
-      for server in (enrollment, status):
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        threads.append((server, thread))
-      while all(thread.is_alive() for _, thread in threads):
-        time.sleep(0.1)
-    finally:
-      for server, thread in threads:
-        if thread.is_alive():
-          server.shutdown()
-        thread.join()
+  with make_server(("0.0.0.0", 8443), directory,
+                   settings=Settings(directory.parent / "settings.json", lambda: True)) as server:
+    server.serve_forever()
 
 
 if __name__ == "__main__":
