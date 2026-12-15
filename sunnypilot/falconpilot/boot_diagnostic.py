@@ -6,6 +6,7 @@ def main():
   cloudlog.info("Falcon Pilot boot test 04: diagnostic initialized")
   from pathlib import Path
   cloudlog.info("Falcon Pilot boot test 05: config present=%s", Path("/data/falconpilot/config.json").is_file())
+  cloudlog.info("Falcon Pilot boot test 06: directory present=%s", Path("/data/falconpilot").is_dir())
 
 
 if __name__ == "__main__":
