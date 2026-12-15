@@ -63,7 +63,7 @@ class _DeviceRow(Widget):
       return
     name = str(device.get("device_name") or "device")
     if self._approval:
-      self._label.set_text("Tap again to approve" if self.armed else "Approve QR (tap twice)")
+      self._label.set_text(("Approve " if self.armed else "Tap ") + name)
     elif time.monotonic() < self._armed_until:
       self._label.set_text(tr("tap again to revoke: {}").format(name))
     else:
@@ -141,9 +141,10 @@ class FalconPairingDialog(PairingDialog):
     self._devices: list[dict] = []
     self._device_rows = [self._child(_DeviceRow(self._revoke_device)) for _ in range(MAX_DEVICE_ROWS)]
 
-  def _approve_code(self, code: str):
-    if self._is_offroad() and not self._cancelled and code == self._displayed_code:
-      if self._auth.approve_pairing(code):
+  def _approve_code(self, digest: str):
+    code = self._displayed_code
+    if self._is_offroad() and not self._cancelled and code:
+      if self._auth.approve_pairing(code, digest):
         self._status_label.set_text("QR approved")
         self._displayed_code = None
 
@@ -278,9 +279,10 @@ class FalconPairingDialog(PairingDialog):
     # 240px mici screen: title + status + up to 5 rows.
     row_y = self._rect.y + 16 + 120 + 44
     approval = self._approval_row
-    approval.set_device({"device_id": self._displayed_code, "device_name": "Approve QR"} if self._displayed_code and self._is_offroad() else None)
-    approval.set_enabled(bool(self._displayed_code) and self._is_offroad())
-    if self._displayed_code and self._is_offroad() and row_y + 32 <= self._rect.y + self._rect.height:
+    digest = self._auth.pending_csr(self._displayed_code) if self._displayed_code and self._is_offroad() else None
+    approval.set_device({"device_id": digest, "device_name": digest[:12]} if digest else None)
+    approval.set_enabled(bool(digest))
+    if digest and self._is_offroad() and row_y + 32 <= self._rect.y + self._rect.height:
       approval.render(rl.Rectangle(label_x, row_y, self._rect.width - (label_x - self._rect.x) - 8, 32))
       row_y += 32
     row_h = 32

@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.request
 import hmac
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,8 @@ try:
     get_uphill_assist_profile,
   )
   from openpilot.sunnypilot.falconpilot.map_lookahead import MapPoiLookahead, fetch_osm_pois
-  from openpilot.sunnypilot.falconpilot.secure_transport import server_context
+  from openpilot.sunnypilot.falconpilot.secure_transport import server_context, TLS_DIR
+  from openpilot.sunnypilot.falconpilot.enrollment import csr_id, sign_csr
   from openpilot.sunnypilot.falconpilot.pairing_auth import PairingAuth
 except Exception:
   from config import (  # type: ignore
@@ -39,7 +41,8 @@ except Exception:
     get_uphill_assist_profile,
   )
   from map_lookahead import MapPoiLookahead, fetch_osm_pois  # type: ignore
-  from secure_transport import server_context  # type: ignore
+  from secure_transport import server_context, TLS_DIR  # type: ignore
+  from enrollment import csr_id, sign_csr
   from pairing_auth import PairingAuth  # type: ignore
 
 _poi_lookahead = MapPoiLookahead()
@@ -264,7 +267,7 @@ def _onroad_state(params: Any = None, device: tuple[bool, bool | None] | None = 
 
 # Paths reachable without a paired-device token. The UI page itself is
 # public; every /api/ endpoint requires authentication.
-PUBLIC_PATHS = {"/", "/index.html", "/health", "/pair/claim"}
+PUBLIC_PATHS = {"/", "/index.html", "/health", "/pair/claim", "/pair/enroll"}
 
 # Allowed while onroad (or when the onroad state is unknown): navigation
 # intake and status only. Everything else needs confirmed offroad.
@@ -276,7 +279,7 @@ def is_access_allowed(method: str, path: str, onroad: bool | None) -> bool:
     return True
   if path in PUBLIC_PATHS and method in ("GET", "POST"):
     # Pairing is offroad-only; the rest of the public paths are read-only.
-    return path != "/pair/claim" or onroad is False
+    return path not in ("/pair/claim", "/pair/enroll") or onroad is False
   return onroad is False
 
 
@@ -463,20 +466,19 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
     return json.loads(raw.decode("utf-8"))
 
   def do_OPTIONS(self) -> None:
+    if not self._check_auth(self.path.split("?", 1)[0]):
+      return
     self.send_response(204)
     self._send_cors_headers()
     self.end_headers()
 
 
   def _check_auth(self, path: str) -> bool:
-    if path in PUBLIC_PATHS:
+    if self.command == "POST" and path in ("/pair/enroll", "/pair/claim"):
       return True
+    peer = self.connection.getpeercert(binary_form=True) if isinstance(self.connection, ssl.SSLSocket) else None
     provided = self.headers.get("X-Falcon-Token", "")
-    if provided and _pairing_auth.verify(provided) is not None:
-      return True
-    # Legacy single token: only when explicitly enabled (migration).
-    expected = _get_api_token()
-    if expected and provided and hmac.compare_digest(expected, provided):
+    if peer and _pairing_auth.verify(provided, hashlib.sha256(peer).hexdigest()) is not None:
       return True
     self._send_json(401, {"status": "error", "error": "unauthorized"})
     return False
@@ -589,20 +591,30 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
     if not self._check_access("POST", path):
       return
 
-    if path == "/pair/claim":
+    if path in ("/pair/enroll", "/pair/claim"):
       try:
         payload = self._read_json_body()
         if not isinstance(payload, dict):
           raise ValueError("JSON object required")
         if not self._recheck_offroad():
           return
-        result = _pairing_auth.claim(str(payload.get("code", "")), str(payload.get("device_name", "")))
+        code = str(payload.get("code", ""))
+        pem = payload.get("csr")
+        digest = csr_id(pem)
+        if path == "/pair/enroll":
+          if not _pairing_auth.enrollment_request(code, digest):
+            self._send_json(403, {"status": "error"})
+          else:
+            self._send_json(202, {"status": "pending_approval", "csr_sha256": digest})
+          return
+        result = _pairing_auth.claim(code, str(payload.get("device_name", "")), digest,
+                                    lambda: sign_csr(pem, TLS_DIR), lambda: _onroad_state() is False)
         if result is None:
           self._send_json(401, {"status": "error", "error": "invalid_or_expired_pairing_code"})
           return
         self._send_json(200, {"status": "ok", **result})
       except Exception as e:
-        self._send_json(400, {"status": "error", "error": str(e)})
+        self._send_json(400, {"status": "error", "error": "enrollment_failed"})
       return
 
     if path == "/api/auth/revoke":

@@ -185,7 +185,26 @@ class PairingAuth:
         return True
     return False
 
-  def approve_pairing(self, code: str) -> bool:
+  def enrollment_request(self, code, digest):
+    with self._locked():
+      data = self._load()
+      p = data.get("pending")
+      if not p or self._pending_expired(p) or not hmac.compare_digest(p["code_hash"], _hash(code)):
+        return False
+      if p.get("csr_id") not in (None, digest):
+        return False
+      p["csr_id"] = digest
+      self._save(data)
+      return True
+
+  def pending_csr(self, code):
+    with self._locked():
+      p = self._load().get("pending")
+      if p and not self._pending_expired(p) and hmac.compare_digest(p["code_hash"], _hash(code)):
+        return p.get("csr_id")
+      return None
+
+  def approve_pairing(self, code: str, digest: str = "") -> bool:
     """Local UI only: approve exactly the currently displayed QR."""
     with self._locked():
       data = self._load()
@@ -194,11 +213,13 @@ class PairingAuth:
         return False
       if not hmac.compare_digest(str(pending.get("code_hash", "")), _hash(code)):
         return False
-      pending["approved"] = True
+      if not digest or pending.get("csr_id") != digest:
+        return False
+      pending["approved"] = digest
       self._save(data)
       return True
 
-  def claim(self, code: str, device_name: str = "") -> dict[str, Any] | None:
+  def claim(self, code: str, device_name: str = "", digest="", signer=None, offroad=lambda: False) -> dict[str, Any] | None:
     """Exchange a pairing code for a device token. None if invalid/expired."""
     if not code or not isinstance(code, str):
       return None
@@ -217,7 +238,7 @@ class PairingAuth:
           data["pending"] = None
         self._save(data)
         return None
-      if pending.get("approved") is not True:
+      if not digest or pending.get("approved") != digest or pending.get("csr_id") != digest or signer is None or not offroad():
         return None
       # Correct code: single use, consume it even if registration fails.
       data["pending"] = None
@@ -225,27 +246,31 @@ class PairingAuth:
       if len(devices) >= MAX_DEVICES:
         self._save(data)
         return None
+      certificate, fingerprint = signer()
+      if not offroad() or self._pending_expired(pending):
+        return None
       token = secrets.token_urlsafe(32)
       device = {
         "device_id": secrets.token_hex(8),
         "device_name": str(device_name or "")[:64],
         "token_hash": _hash(token),
+        "cert_sha256": fingerprint,
         "created_at": self._clock(),
       }
       devices.append(device)
       data["devices"] = devices
       self._save(data)
-      return {"token": token, "device_id": device["device_id"]}
+      return {"token": token, "device_id": device["device_id"], "certificate": certificate}
 
   # -- tokens ----------------------------------------------------------
-  def verify(self, token: str) -> dict[str, Any] | None:
+  def verify(self, token: str, fingerprint=None) -> dict[str, Any] | None:
     if not token or not isinstance(token, str):
       return None
     token_hash = _hash(token)
     with self._locked():
       data = self._load()
     for device in data.get("devices", []):
-      if isinstance(device, dict) and hmac.compare_digest(str(device.get("token_hash", "")), token_hash):
+      if isinstance(device, dict) and fingerprint and device.get("cert_sha256") == fingerprint and hmac.compare_digest(str(device.get("token_hash", "")), token_hash):
         return {"device_id": device.get("device_id"), "device_name": device.get("device_name", "")}
     return None
 
