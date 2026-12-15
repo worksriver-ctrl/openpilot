@@ -1,4 +1,7 @@
 import socket
+import time
+from openpilot.common.basedir import BASEDIR
+from openpilot.selfdrive.ui.ui_state import ui_state
 from pathlib import Path
 from urllib.parse import urlencode
 import pyray as rl
@@ -24,6 +27,8 @@ class FalconPairingDialog(NavWidget):
     super().__init__()
     self.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
     self.texture = None
+    self._settings_sound = None
+    self._next_sound_poll = 0.0
     self.status = "Wi-Fiに接続して再表示"
     try:
       directory = Path("/data/falconpilot")
@@ -47,13 +52,47 @@ class FalconPairingDialog(NavWidget):
     except (OSError, ValueError):
       pass
 
+  def _poll_settings_sound(self):
+    sm = ui_state.sm
+    offroad = (sm.alive['deviceState'] and sm.valid['deviceState']
+               and not sm['deviceState'].started and not ui_state.ignition)
+    if not offroad:
+      if self._settings_sound is not None:
+        rl.stop_sound(self._settings_sound)
+      return
+    now = time.monotonic()
+    if now < self._next_sound_poll:
+      return
+    self._next_sound_poll = now + 0.25
+    marker = Path('/data/falconpilot/settings_applied')
+    try:
+      if not marker.is_file():
+        return
+      if not rl.is_audio_device_ready():
+        rl.init_audio_device()
+      if not rl.is_audio_device_ready():
+        return
+      if self._settings_sound is None:
+        self._settings_sound = rl.load_sound(BASEDIR + '/selfdrive/assets/sounds/prompt_single_high.wav')
+      if not self._settings_sound.frameCount:
+        return
+      marker.unlink()
+      rl.play_sound(self._settings_sound)
+    except OSError:
+      pass
+
   def hide_event(self):
+    if self._settings_sound is not None:
+      rl.stop_sound(self._settings_sound)
+      rl.unload_sound(self._settings_sound)
+      self._settings_sound = None
     if self.texture is not None:
       rl.unload_texture(self.texture)
       self.texture = None
     super().hide_event()
 
   def _render(self, rect):
+    self._poll_settings_sound()
     size = min(rect.height - 40, rect.width * 0.55)
     if self.texture is not None and self.texture.id:
       rl.draw_texture_ex(self.texture, rl.Vector2(rect.x + 12, rect.y + 20), 0, size / self.texture.height, rl.WHITE)

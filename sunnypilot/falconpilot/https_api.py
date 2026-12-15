@@ -96,6 +96,10 @@ class Settings:
         os.fsync(f.fileno())
       self.check()
       os.replace(name, self.path)
+      try:
+        (self.path.parent / "settings_applied").touch(mode=0o600)
+      except OSError:
+        logging.getLogger(__name__).warning("Falcon settings sound marker unavailable")
     finally:
       if os.path.exists(name):
         os.unlink(name)
