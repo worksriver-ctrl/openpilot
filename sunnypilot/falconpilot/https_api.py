@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-from .approval_ipc import call
+from .approval_ipc import call_diagnostic, IPCRejected
 from .boot_diagnostic import build_tls_context, load_tls_credentials
 from .enrollment import parse, enroll, read_private
 
@@ -150,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200, {"pending": True})
       cert = enroll(self.server.session, code, pem, self.server.directory)
       self.reply(200, {"certificate": cert})
-    except EnrollmentRejected as exc:
+    except (EnrollmentRejected, IPCRejected) as exc:
       self.reply(403, {"error": str(exc)})
     except PermissionError:
       self.reply(403, {"error": "approval_required"})
@@ -169,12 +169,12 @@ class RemoteSession:
   def request(self, code, digest):
     if not self.offroad():
       raise EnrollmentRejected("offroad_unavailable")
-    if not call(self.path, "request", code, digest, self.uid):
-      raise EnrollmentRejected("ipc_or_session_rejected")
-    return True
+    return call_diagnostic(self.path, "request", code, digest, self.uid)
 
   def consume(self, code, digest):
-    return self.offroad() and call(self.path, "consume", code, digest, self.uid)
+    if not self.offroad():
+      raise EnrollmentRejected("offroad_unavailable")
+    return call_diagnostic(self.path, "consume", code, digest, self.uid)
 
 
 def make_server(address, directory, enrollment_only=False, session=None, settings=None):
