@@ -2,6 +2,9 @@
 import json
 import os
 import ssl
+import threading
+import time
+from contextlib import ExitStack
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -102,11 +105,40 @@ def make_server(address, directory, enrollment_only=False, session=None):
 
 
 def main():
-  # Explicit opt-in; no manager or driving-process integration.
-  if os.environ.get("FALCON_HTTPS_ENABLE") != "1":
-    return
-  with make_server(("127.0.0.1", 8443), Path("/data/falconpilot/tls")) as server:
-    server.serve_forever()
+  from cereal import messaging
+
+  sm = messaging.SubMaster(["deviceState"])
+  lock = threading.Lock()
+
+  def offroad():
+    with lock:
+      try:
+        sm.update(0)
+        age = time.monotonic() - sm.logMonoTime["deviceState"] / 1e9
+        return (sm.seen["deviceState"] and sm.valid["deviceState"]
+                and sm.alive["deviceState"] and 0 <= age <= 2
+                and not sm["deviceState"].started)
+      except Exception:
+        return False
+
+  directory = Path("/data/falconpilot/tls")
+  session = RemoteSession(Path("/data/falconpilot/ipc/approval.sock"), os.geteuid(), offroad)
+  with ExitStack() as stack:
+    enrollment = stack.enter_context(make_server(("0.0.0.0", 8444), directory, True, session))
+    status = stack.enter_context(make_server(("0.0.0.0", 8443), directory))
+    threads = []
+    try:
+      for server in (enrollment, status):
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        threads.append((server, thread))
+      while all(thread.is_alive() for _, thread in threads):
+        time.sleep(0.1)
+    finally:
+      for server, thread in threads:
+        if thread.is_alive():
+          server.shutdown()
+        thread.join()
 
 
 if __name__ == "__main__":
