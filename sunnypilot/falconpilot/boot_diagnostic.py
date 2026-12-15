@@ -45,6 +45,14 @@ def initialize_config(path):
     return 'unavailable'
 
 
+def dispatch(method, route):
+  if route != '/api/status':
+    return 404, {'error': 'not_found'}
+  if method != 'GET':
+    return 405, {'error': 'method_not_allowed'}
+  return 200, {'enabled': False, 'transport': 'offline'}
+
+
 def main():
   from openpilot.common.swaglog import cloudlog
   cloudlog.info("Falcon Pilot boot test 04: diagnostic initialized")
@@ -54,6 +62,7 @@ def main():
   cloudlog.info("Falcon Pilot boot test 07: core mode=disabled")
   cloudlog.info("Falcon Pilot boot test 09: storage status=%s", initialize_config(Path("/data/falconpilot/config.json")))
   cloudlog.info("Falcon Pilot boot test 08: config status=%s", load_config(Path("/data/falconpilot/config.json")))
+  cloudlog.info("Falcon Pilot boot test 10: offline status=%s", dispatch('GET', '/api/status'))
 
 
 if __name__ == "__main__":
