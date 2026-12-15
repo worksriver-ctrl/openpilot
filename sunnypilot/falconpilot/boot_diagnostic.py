@@ -53,6 +53,14 @@ def dispatch(method, route):
   return 200, {'enabled': False, 'transport': 'offline'}
 
 
+def build_tls_context():
+  import ssl
+  context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+  context.minimum_version = ssl.TLSVersion.TLSv1_2
+  context.verify_mode = ssl.CERT_REQUIRED
+  return context
+
+
 def main():
   from openpilot.common.swaglog import cloudlog
   cloudlog.info("Falcon Pilot boot test 04: diagnostic initialized")
@@ -63,6 +71,8 @@ def main():
   cloudlog.info("Falcon Pilot boot test 09: storage status=%s", initialize_config(Path("/data/falconpilot/config.json")))
   cloudlog.info("Falcon Pilot boot test 08: config status=%s", load_config(Path("/data/falconpilot/config.json")))
   cloudlog.info("Falcon Pilot boot test 10: offline status=%s", dispatch('GET', '/api/status'))
+  context = build_tls_context()
+  cloudlog.info("Falcon Pilot boot test 11: offline TLS policy=%s", context.minimum_version.name)
 
 
 if __name__ == "__main__":
