@@ -38,6 +38,15 @@ def pairing_token(directory):
   return token
 
 
+DEFAULT_SETTINGS = {
+  "enabled": False, "display_name": "",
+  "curve_slowdown": False, "curve_strength": 3,
+  "stop_line": False, "speed_sign_follow": False, "speed_sign_max": 80,
+  "intersection_slowdown": False, "intersection_speed": 10,
+  "lane_warning": False, "narrow_road_warning": False, "uphill_rollback": False,
+}
+
+
 class Settings:
   def __init__(self, path, offroad):
     self.path, self.offroad = path, offroad
@@ -50,19 +59,31 @@ class Settings:
     self.check()
     try:
       with self.path.open("r", encoding="utf-8") as f:
-        body = json.load(f)
+        stored = json.load(f)
     except FileNotFoundError:
-      body = {"enabled": False, "display_name": ""}
+      stored = {}
+    if type(stored) is not dict or not set(stored) <= set(DEFAULT_SETTINGS):
+      raise ValueError("invalid stored settings")
+    body = {**DEFAULT_SETTINGS, **stored}
     self.validate(body)
     return body
 
   @staticmethod
   def validate(body):
-    if (type(body) is not dict or set(body) != {"enabled", "display_name"}
-        or body["enabled"] is not False or type(body["display_name"]) is not str
-        or len(body["display_name"]) > 32):
-      raise ValueError("invalid settings")
+    if type(body) is not dict or set(body) != set(DEFAULT_SETTINGS):
+      raise ValueError("invalid settings keys")
+    if body["enabled"] is not False:
+      raise ValueError("actuation disabled")
+    for key, default in DEFAULT_SETTINGS.items():
+      if type(body[key]) is not type(default):
+        raise ValueError("invalid setting type")
+    if len(body["display_name"]) > 32:
+      raise ValueError("invalid display name")
     body["display_name"].encode("utf-8")
+    for key, low, high in (("curve_strength", 1, 5), ("speed_sign_max", 1, 80),
+                           ("intersection_speed", 5, 20)):
+      if not low <= body[key] <= high:
+        raise ValueError("setting out of range")
 
   def put(self, body):
     self.check()
