@@ -873,7 +873,17 @@ def _run_udp_discovery_responder(stop_event: threading.Event) -> None:
 def main() -> None:
   if _get_api_token() is None and not _pairing_auth.list_devices():
     print("No paired devices yet. Pair a phone via the Falcon Pairing QR code on the device.")
-  server = MutualTLSServer((HOST, PORT), FalconPilotHandler, server_context())
+  try:
+    context = server_context()
+  except Exception as exc:
+    print(f"Falcon Pilot TLS unavailable: {type(exc).__name__}", flush=True)
+    # Isolated optional process: stay idle rather than crash-loop or bind plaintext.
+    stop = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    stop.wait()
+    return
+  server = MutualTLSServer((HOST, PORT), FalconPilotHandler, context)
   stop_event = threading.Event()
   udp_thread = threading.Thread(target=_run_udp_discovery_responder, args=(stop_event,), daemon=True)
   udp_thread.start()
