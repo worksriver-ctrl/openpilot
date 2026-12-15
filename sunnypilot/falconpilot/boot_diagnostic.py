@@ -134,6 +134,24 @@ def provision_tls(directory):
     return 'created'
 
 
+def server_fingerprint(directory):
+  import os
+  import stat
+  import hashlib
+  from cryptography import x509
+  from cryptography.hazmat.primitives import serialization
+  fd = os.open(directory / 'server.pem', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+  with os.fdopen(fd, 'rb') as stream:
+    info = os.fstat(stream.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+      raise ValueError('unsafe certificate')
+    raw = stream.read(65537)
+  if len(raw) > 65536:
+    raise ValueError('oversized certificate')
+  cert = x509.load_pem_x509_certificate(raw)
+  return hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+
+
 def main():
   from openpilot.common.swaglog import cloudlog
   cloudlog.info("Falcon Pilot boot test 04: diagnostic initialized")
@@ -147,7 +165,10 @@ def main():
   context = build_tls_context()
   cloudlog.info("Falcon Pilot boot test 11: offline TLS policy=%s", context.minimum_version.name)
   cloudlog.info("Falcon Pilot boot test 13: provisioning=%s", provision_tls(Path("/data/falconpilot/tls")))
-  cloudlog.info("Falcon Pilot boot test 12: credentials=%s", load_tls_credentials(Path("/data/falconpilot/tls")))
+  status = load_tls_credentials(Path("/data/falconpilot/tls"))
+  cloudlog.info("Falcon Pilot boot test 12: credentials=%s", status)
+  if status == "loaded":
+    cloudlog.info("Falcon Pilot boot test 14: server fingerprint=%s", server_fingerprint(Path("/data/falconpilot/tls")))
 
 
 if __name__ == "__main__":
