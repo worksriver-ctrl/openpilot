@@ -82,6 +82,58 @@ def load_tls_credentials(directory):
     return 'invalid'
 
 
+def provision_tls(directory):
+  import os
+  import stat
+  import fcntl
+  import tempfile
+  import datetime
+  from cryptography import x509
+  from cryptography.hazmat.primitives import hashes, serialization
+  from cryptography.hazmat.primitives.asymmetric import ec
+  from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+
+  directory.mkdir(mode=0o700, exist_ok=True)
+  info = directory.lstat()
+  if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+    raise PermissionError('unsafe TLS directory')
+  fd = os.open(directory / '.provision.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+  with os.fdopen(fd, 'rb') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    paths = [directory / (stem + suffix) for stem in ('client-ca', 'server') for suffix in ('.key', '.pem')]
+    if any(os.path.lexists(p) for p in paths):
+      return 'preserved' if all(os.path.lexists(p) for p in paths) else 'partial'
+    for stem in ('client-ca', 'server'):
+      key = ec.generate_private_key(ec.SECP256R1())
+      name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Falcon Pilot ' + stem)])
+      now = datetime.datetime.now(datetime.timezone.utc)
+      ca = stem == 'client-ca'
+      builder = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                 .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                 .not_valid_before(now - datetime.timedelta(minutes=5))
+                 .not_valid_after(now + datetime.timedelta(days=3650 if ca else 825))
+                 .add_extension(x509.BasicConstraints(ca=ca, path_length=0 if ca else None), critical=True)
+                 .add_extension(x509.KeyUsage(True, False, False, False, False, ca, ca, False, False), critical=True))
+      if not ca:
+        builder = builder.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+      cert = builder.sign(key, hashes.SHA256())
+      for suffix, data in (('.key', key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())), ('.pem', cert.public_bytes(serialization.Encoding.PEM))):
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
+          try:
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.link(tmp.name, directory / (stem + suffix))
+          finally:
+            os.unlink(tmp.name)
+    dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+      os.fsync(dfd)
+    finally:
+      os.close(dfd)
+    return 'created'
+
+
 def main():
   from openpilot.common.swaglog import cloudlog
   cloudlog.info("Falcon Pilot boot test 04: diagnostic initialized")
@@ -94,6 +146,7 @@ def main():
   cloudlog.info("Falcon Pilot boot test 10: offline status=%s", dispatch('GET', '/api/status'))
   context = build_tls_context()
   cloudlog.info("Falcon Pilot boot test 11: offline TLS policy=%s", context.minimum_version.name)
+  cloudlog.info("Falcon Pilot boot test 13: provisioning=%s", provision_tls(Path("/data/falconpilot/tls")))
   cloudlog.info("Falcon Pilot boot test 12: credentials=%s", load_tls_credentials(Path("/data/falconpilot/tls")))
 
 
