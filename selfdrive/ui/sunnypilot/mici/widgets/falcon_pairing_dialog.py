@@ -43,22 +43,28 @@ class _DeviceRow(Widget):
 
   ARM_TIMEOUT_S = 5.0
 
-  def __init__(self, on_revoke):
+  def __init__(self, on_revoke, approval=False):
     super().__init__()
     self._on_revoke = on_revoke
+    self._approval = approval
     self.device_id: str | None = None
     self._armed_until = float("-inf")
     self._label = UnifiedLabel("", font_size=28, font_weight=FontWeight.NORMAL,
                                text_color=rl.Color(255, 255, 255, int(255 * 0.85)), line_height=0.8)
 
   def set_device(self, device: dict | None):
-    self.device_id = device.get("device_id") if device else None
+    next_id = device.get("device_id") if device else None
+    if next_id != self.device_id:
+      self._armed_until = float("-inf")
+    self.device_id = next_id
     if device is None:
       self._armed_until = float("-inf")
       self._label.set_text("")
       return
     name = str(device.get("device_name") or "device")
-    if time.monotonic() < self._armed_until:
+    if self._approval:
+      self._label.set_text("Tap again to approve" if self.armed else "Approve QR (tap twice)")
+    elif time.monotonic() < self._armed_until:
       self._label.set_text(tr("tap again to revoke: {}").format(name))
     else:
       self._label.set_text(tr("{}  (tap to revoke)").format(name))
@@ -125,6 +131,8 @@ class FalconPairingDialog(PairingDialog):
     PairingDialog.__init__(self)
     self._auth = PairingAuth()
     self._cancelled = True
+    self._displayed_code = None
+    self._approval_row = self._child(_DeviceRow(self._approve_code, approval=True))
     self._last_status_update = float("-inf")
     self._pair_label = UnifiedLabel(tr("pair with falcon pilot"), font_size=48, font_weight=FontWeight.BOLD,
                                     text_color=rl.Color(255, 255, 255, int(255 * 0.9)), line_height=0.8)
@@ -132,6 +140,12 @@ class FalconPairingDialog(PairingDialog):
                                       text_color=rl.Color(255, 255, 255, int(255 * 0.6)), line_height=0.8)
     self._devices: list[dict] = []
     self._device_rows = [self._child(_DeviceRow(self._revoke_device)) for _ in range(MAX_DEVICE_ROWS)]
+
+  def _approve_code(self, code: str):
+    if self._is_offroad() and not self._cancelled and code == self._displayed_code:
+      if self._auth.approve_pairing(code):
+        self._status_label.set_text("QR approved")
+        self._displayed_code = None
 
   def _revoke_device(self, device_id: str):
     # Re-check offroad at tap time; the row may have been armed
@@ -197,6 +211,7 @@ class FalconPairingDialog(PairingDialog):
     fingerprint = server_fingerprint()
     code = self._auth.start_pairing()
     self._cancelled = False
+    self._displayed_code = code
     url = f"{QR_SCHEME}?code={quote(code, safe='')}&sha256={fingerprint}"
     host = _lan_host()
     if host:
@@ -204,6 +219,7 @@ class FalconPairingDialog(PairingDialog):
     return url
 
   def _cancel(self) -> None:
+    self._displayed_code = None
     if not self._cancelled:
       self._cancelled = True
       try:
@@ -261,6 +277,12 @@ class FalconPairingDialog(PairingDialog):
     # _devices is emptied while onroad/unknown). Row height fits the
     # 240px mici screen: title + status + up to 5 rows.
     row_y = self._rect.y + 16 + 120 + 44
+    approval = self._approval_row
+    approval.set_device({"device_id": self._displayed_code, "device_name": "Approve QR"} if self._displayed_code and self._is_offroad() else None)
+    approval.set_enabled(bool(self._displayed_code) and self._is_offroad())
+    if self._displayed_code and self._is_offroad() and row_y + 32 <= self._rect.y + self._rect.height:
+      approval.render(rl.Rectangle(label_x, row_y, self._rect.width - (label_x - self._rect.x) - 8, 32))
+      row_y += 32
     row_h = 32
     offroad = self._is_offroad()
     for i, row in enumerate(self._device_rows):

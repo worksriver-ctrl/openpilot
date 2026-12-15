@@ -185,6 +185,19 @@ class PairingAuth:
         return True
     return False
 
+  def approve_pairing(self, code: str) -> bool:
+    """Local UI only: approve exactly the currently displayed QR."""
+    with self._locked():
+      data = self._load()
+      pending = data.get("pending")
+      if not pending or self._pending_expired(pending):
+        return False
+      if not hmac.compare_digest(str(pending.get("code_hash", "")), _hash(code)):
+        return False
+      pending["approved"] = True
+      self._save(data)
+      return True
+
   def claim(self, code: str, device_name: str = "") -> dict[str, Any] | None:
     """Exchange a pairing code for a device token. None if invalid/expired."""
     if not code or not isinstance(code, str):
@@ -203,6 +216,8 @@ class PairingAuth:
         if pending["attempts"] >= MAX_CLAIM_ATTEMPTS:
           data["pending"] = None
         self._save(data)
+        return None
+      if pending.get("approved") is not True:
         return None
       # Correct code: single use, consume it even if registration fails.
       data["pending"] = None
