@@ -124,7 +124,7 @@ def manager_cleanup() -> None:
 
 def manager_thread() -> None:
   cloudlog.bind(daemon="manager")
-  cloudlog.info("manager start")
+  cloudlog.info("manager start | Falcon Pilot boot test 01")
   cloudlog.info({"environ": os.environ})
 
   params = Params()
