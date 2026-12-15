@@ -1,4 +1,5 @@
 import os
+import json
 from pathlib import Path
 import pyray as rl
 import qrcode
@@ -79,3 +80,15 @@ class FalconPairingDialog(NavWidget):
     rl.draw_text_ex(gui_app.font(FontWeight.BOLD), status, rl.Vector2(x, rect.y + 24), 28, 0, rl.WHITE)
     self.approve_button.set_value("Approved" if self.session.approved else "Review CSR" if self.shown_digest else "Waiting for CSR")
     self.approve_button.render(rl.Rectangle(x, rect.y + 85, min(402, rect.width - size - 36), 180))
+    try:
+      with Path("/data/falconpilot/last_tls_error.json").open("r") as stream:
+        error = json.loads(stream.read(2048))
+      reason = str(error.get("reason") or error.get("type") or "unknown")[:80]
+      code = str(error.get("verify_code"))[:12]
+      rl.draw_text_ex(gui_app.font(FontWeight.BOLD), "Last TLS error (8443): " + code,
+                      rl.Vector2(x, rect.y + 270), 22, 0, rl.WHITE)
+      for i in range(0, len(reason), 24):
+        rl.draw_text_ex(gui_app.font(FontWeight.BOLD), reason[i:i+24],
+                        rl.Vector2(x, rect.y + 298 + i // 24 * 24), 20, 0, rl.WHITE)
+    except (OSError, ValueError, TypeError, AttributeError):
+      pass
