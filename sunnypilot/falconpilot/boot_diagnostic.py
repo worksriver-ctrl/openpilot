@@ -18,6 +18,33 @@ def load_config(path):
     return 'invalid'
 
 
+def initialize_config(path):
+  import os
+  import stat
+  import tempfile
+  try:
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    info = path.parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+      return 'unsafe_directory'
+    if os.path.lexists(path):
+      return 'preserved'
+    fd, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+      with os.fdopen(fd, 'wb') as stream:
+        stream.write(b'{"enabled": false}\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+      os.link(temporary, path)
+      return 'created'
+    finally:
+      os.unlink(temporary)
+  except FileExistsError:
+    return 'preserved'
+  except OSError:
+    return 'unavailable'
+
+
 def main():
   from openpilot.common.swaglog import cloudlog
   cloudlog.info("Falcon Pilot boot test 04: diagnostic initialized")
@@ -25,6 +52,7 @@ def main():
   cloudlog.info("Falcon Pilot boot test 05: config present=%s", Path("/data/falconpilot/config.json").is_file())
   cloudlog.info("Falcon Pilot boot test 06: directory present=%s", Path("/data/falconpilot").is_dir())
   cloudlog.info("Falcon Pilot boot test 07: core mode=disabled")
+  cloudlog.info("Falcon Pilot boot test 09: storage status=%s", initialize_config(Path("/data/falconpilot/config.json")))
   cloudlog.info("Falcon Pilot boot test 08: config status=%s", load_config(Path("/data/falconpilot/config.json")))
 
 
