@@ -70,6 +70,20 @@ class Server(HTTPServer):
       logging.getLogger(__name__).warning("Falcon TLS handshake failed port=%s type=%s reason=%s verify_code=%s",
                                          self.server_port, type(exc).__name__,
                                          getattr(exc, "reason", None), getattr(exc, "verify_code", None))
+      if not self.enrollment_only:
+        try:
+          diagnostic = {"type": type(exc).__name__, "reason": getattr(exc, "reason", None),
+                        "verify_code": getattr(exc, "verify_code", None)}
+          fd, name = tempfile.mkstemp(dir=self.directory.parent, prefix=".tls-error-")
+          try:
+            with os.fdopen(fd, "w") as stream:
+              json.dump(diagnostic, stream)
+            os.replace(name, self.directory.parent / "last_tls_error.json")
+          finally:
+            if os.path.exists(name):
+              os.unlink(name)
+        except OSError:
+          pass
       conn.close()
       raise
     except BaseException:
