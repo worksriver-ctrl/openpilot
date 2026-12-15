@@ -1,5 +1,6 @@
 """Standalone HTTPS service; no vehicle-control interfaces."""
 import json
+import logging
 import os
 import ssl
 import tempfile
@@ -60,9 +61,17 @@ class Settings:
 class Server(HTTPServer):
   def get_request(self):
     conn, addr = super().get_request()
-    conn.settimeout(2)
+    conn.settimeout(10)
     try:
-      return self.context.wrap_socket(conn, server_side=True), addr
+      tls = self.context.wrap_socket(conn, server_side=True)
+      tls.settimeout(2)
+      return tls, addr
+    except (ssl.SSLError, OSError) as exc:
+      logging.getLogger(__name__).warning("Falcon TLS handshake failed port=%s type=%s reason=%s verify_code=%s",
+                                         self.server_port, type(exc).__name__,
+                                         getattr(exc, "reason", None), getattr(exc, "verify_code", None))
+      conn.close()
+      raise
     except BaseException:
       conn.close()
       raise
