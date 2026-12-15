@@ -170,6 +170,7 @@ procs = [
 # sunnypilot
 procs += [
   # Models
+  PythonProcess("falcon_api", "sunnypilot.falconpilot.https_api", only_offroad),
   PythonProcess("models_manager", "sunnypilot.models.manager", only_offroad),
   NativeProcess("modeld_tinygrad", "sunnypilot/modeld_v2", ["./modeld"], and_(only_onroad, is_tinygrad_model)),
 
