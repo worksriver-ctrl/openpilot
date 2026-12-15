@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import pyray as rl
 import qrcode
@@ -7,6 +8,7 @@ from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.sunnypilot.falconpilot.offline_pairing import OfflinePairing
+from openpilot.sunnypilot.falconpilot.approval_ipc import ApprovalIPC
 from openpilot.sunnypilot.falconpilot.boot_diagnostic import server_fingerprint
 from openpilot.sunnypilot.falconpilot.enrollment import parse
 
@@ -22,6 +24,14 @@ class FalconPairingDialog(NavWidget):
     self.approve_button.set_enabled(lambda: self.session.active() and self.shown_digest is not None and not self.session.approved and not self.is_dismissing)
     self.approve_button.set_click_callback(self._approve)
     payload = self.session.start(server_fingerprint(Path("/data/falconpilot/tls")))
+    self.ipc = None
+    try:
+      path = Path("/data/falconpilot/ipc/approval.sock")
+      path.parent.mkdir(mode=0o700, exist_ok=True)
+      self.ipc = ApprovalIPC(path, self.session, os.geteuid())
+    except (OSError, ValueError):
+      self.session.cancel()
+      return
     qr = qrcode.QRCode(box_size=8, border=4)
     qr.add_data(payload)
     qr.make(fit=True)
@@ -43,7 +53,12 @@ class FalconPairingDialog(NavWidget):
       self.session.approve(self.shown_digest)
 
   def hide_event(self):
-    self.session.cancel()
+    try:
+      if self.ipc is not None:
+        self.ipc.close()
+    finally:
+      self.ipc = None
+      self.session.cancel()
     if self.texture is not None:
       rl.unload_texture(self.texture)
       self.texture = None
@@ -53,6 +68,8 @@ class FalconPairingDialog(NavWidget):
     if not self.session.active():
       self.dismiss()
       return
+    if self.ipc is not None:
+      self.ipc.poll()
     size = min(rect.height - 40, rect.width * 0.42)
     if self.texture is not None and self.texture.id:
       rl.draw_texture_ex(self.texture, rl.Vector2(rect.x + 12, rect.y + 20), 0, size / self.texture.height, rl.WHITE)
