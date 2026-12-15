@@ -61,6 +61,27 @@ def build_tls_context():
   return context
 
 
+def load_tls_credentials(directory):
+  import ssl
+  import stat
+  import os
+  try:
+    for name in ('server.pem', 'server.key', 'client-ca.pem'):
+      info = (directory / name).lstat()
+      if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        return 'unsafe'
+      if name == 'server.key' and info.st_mode & 0o077:
+        return 'unsafe'
+    context = build_tls_context()
+    context.load_cert_chain(str(directory / 'server.pem'), str(directory / 'server.key'), password=b'')
+    context.load_verify_locations(cafile=str(directory / 'client-ca.pem'))
+    return 'loaded'
+  except FileNotFoundError:
+    return 'missing'
+  except (OSError, ValueError, ssl.SSLError):
+    return 'invalid'
+
+
 def main():
   from openpilot.common.swaglog import cloudlog
   cloudlog.info("Falcon Pilot boot test 04: diagnostic initialized")
@@ -73,6 +94,7 @@ def main():
   cloudlog.info("Falcon Pilot boot test 10: offline status=%s", dispatch('GET', '/api/status'))
   context = build_tls_context()
   cloudlog.info("Falcon Pilot boot test 11: offline TLS policy=%s", context.minimum_version.name)
+  cloudlog.info("Falcon Pilot boot test 12: credentials=%s", load_tls_credentials(Path("/data/falconpilot/tls")))
 
 
 if __name__ == "__main__":
