@@ -7,6 +7,13 @@ import struct
 
 MAX_MESSAGE = 4096
 
+class IPCRejected(PermissionError):
+  pass
+
+ERRORS = frozenset(("offroad_unavailable", "session_inactive", "session_expired", "code_mismatch",
+                    "invalid_csr_digest", "csr_conflict", "approval_required", "session_rejected",
+                    "ipc_uid_mismatch", "ipc_permission_denied", "ipc_protocol_error"))
+
 
 def check_directory(path):
   info = path.lstat()
@@ -35,7 +42,7 @@ def send(sock, value):
 def check_peer(sock, uid):
   _, peer_uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
   if peer_uid != uid:
-    raise PermissionError("unexpected IPC peer")
+    raise IPCRejected("ipc_uid_mismatch")
 
 
 class ApprovalIPC:
@@ -69,7 +76,9 @@ class ApprovalIPC:
         if op not in ("request", "consume"):
           raise ValueError("invalid operation")
         result = getattr(self.session, op)(msg["code"], msg["digest"])
-        send(conn, {"ok": result is True})
+        send(conn, {"ok": True} if result is True else {"ok": False, "error": self.session.rejection(op, msg["code"], msg["digest"])})
+      except IPCRejected:
+        send(conn, {"ok": False, "error": "ipc_uid_mismatch"})
       except (OSError, ValueError, TypeError):
         return
 
@@ -79,7 +88,7 @@ class ApprovalIPC:
     self.path.unlink(missing_ok=True)
 
 
-def call(path, op, code, digest, ui_uid):
+def call_diagnostic(path, op, code, digest, ui_uid):
   try:
     check_directory(path.parent)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -87,6 +96,31 @@ def call(path, op, code, digest, ui_uid):
       sock.connect(str(path))
       check_peer(sock, ui_uid)
       send(sock, {"op": op, "code": code, "digest": digest})
-      return receive(sock) == {"ok": True}
-  except (OSError, ValueError, TypeError):
+      response = receive(sock)
+      if response == {"ok": True}:
+        return True
+      error = response.get("error")
+      if response.get("ok") is False and isinstance(error, str) and error in ERRORS:
+        raise IPCRejected(error)
+      raise IPCRejected("ipc_protocol_error")
+  except IPCRejected:
+    raise
+  except FileNotFoundError:
+    raise IPCRejected("ipc_socket_missing") from None
+  except PermissionError:
+    raise IPCRejected("ipc_permission_denied") from None
+  except TimeoutError:
+    raise IPCRejected("ipc_timeout") from None
+  except ConnectionRefusedError:
+    raise IPCRejected("ipc_listener_unavailable") from None
+  except (ValueError, TypeError):
+    raise IPCRejected("ipc_protocol_error") from None
+  except OSError:
+    raise IPCRejected("ipc_transport_error") from None
+
+
+def call(path, op, code, digest, ui_uid):
+  try:
+    return call_diagnostic(path, op, code, digest, ui_uid)
+  except IPCRejected:
     return False
