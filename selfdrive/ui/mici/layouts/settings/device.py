@@ -338,8 +338,22 @@ class DeviceLayoutMici(NavScroller):
     terms_btn = BigButton("terms &\nconditions", "", gui_app.texture("icons_mici/settings/device/info.png", 64, 64))
     terms_btn.set_click_callback(lambda: gui_app.push_widget(ReviewTermsPage()))
 
+    def open_falcon_pairing():
+      if not ui_state.is_offroad():
+        return
+      try:
+        from openpilot.selfdrive.ui.mici.widgets.falcon_pairing_dialog import FalconPairingDialog
+        gui_app.push_widget(FalconPairingDialog())
+      except Exception:
+        gui_app.push_widget(BigDialog("", "Falcon pairing unavailable"))
+
+    falcon_btn = BigButton("Falcon Pilot", "offline pairing")
+    falcon_btn.set_click_callback(open_falcon_pairing)
+    falcon_btn.set_enabled(lambda: ui_state.is_offroad())
+
     self._scroller.add_widgets([
       DeviceInfoLayoutMici(),
+      falcon_btn,
       UpdateOpenpilotBigButton(),
       PairBigButton(),
       review_training_guide_btn,
