@@ -34,3 +34,24 @@ def record(curvature, path=SETTINGS):
       LOG.info("falcon_curve_shadow curvature_m_inv=%s advisory_kph=%.2f", curvature, speed)
   except (OSError, ValueError, TypeError, OverflowError):
     return
+
+
+def main():
+  import time
+  import cereal.messaging as messaging
+  from openpilot.common.swaglog import cloudlog
+
+  sm = messaging.SubMaster(["modelV2"])
+  while True:
+    sm.update(1000)
+    if sm.updated["modelV2"] and sm.all_checks(["modelV2"]):
+      curvature = float(sm["modelV2"].action.desiredCurvature)
+      # Route diagnostics to the existing device logging infrastructure.
+      global LOG
+      LOG = cloudlog
+      record(curvature)
+    time.sleep(1.0)
+
+
+if __name__ == "__main__":
+  main()
