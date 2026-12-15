@@ -125,6 +125,11 @@ def manager_cleanup() -> None:
 def manager_thread() -> None:
   cloudlog.bind(daemon="manager")
   cloudlog.info("manager start | Falcon Pilot boot test 01")
+  try:
+    from openpilot.sunnypilot.falconpilot.boot_diagnostic import main as falcon_boot_diagnostic
+    falcon_boot_diagnostic()
+  except Exception:
+    pass
   cloudlog.info({"environ": os.environ})
 
   params = Params()
