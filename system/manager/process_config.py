@@ -174,7 +174,7 @@ procs += [
   NativeProcess("modeld_tinygrad", "sunnypilot/modeld_v2", ["./modeld"], and_(only_onroad, is_tinygrad_model)),
 
   # Backup
-  PythonProcess("backup_manager", "sunnypilot.sunnylink.backups.manager", and_(only_offroad, sunnylink_ready_shim)),
+  PythonProcess("backup_manager", "sunnypilot.sunnylink.backups.manager", sunnylink_ready_shim),
 
   # mapd
   NativeProcess("mapd", Paths.mapd_root(), ["bash", "-c", f"{MAPD_PATH} > /dev/null 2>&1"], mapd_ready),
@@ -201,10 +201,4 @@ if os.path.exists("../../third_party/copyparty/copyparty-sfx.py"):
   copyparty_args += ["-q"]
   procs += [NativeProcess("copyparty-sfx", "third_party/copyparty", ["./copyparty-sfx.py", *copyparty_args], and_(only_offroad, use_copyparty))]
 
-if os.path.exists("../../sunnypilot/falconpilot/falconpilot_api.py"):
-  procs += [PythonProcess("falconpilot_api", "sunnypilot.falconpilot.falconpilot_api", always_run, restart_if_crash=True)]
-if os.path.exists("/data/tailscale/tailscaled"):
-  procs += [PythonProcess("tailscaled", "sunnypilot.falconpilot.tailscale_daemon", always_run, restart_if_crash=True)]
-
 managed_processes = {p.name: p for p in procs}
-

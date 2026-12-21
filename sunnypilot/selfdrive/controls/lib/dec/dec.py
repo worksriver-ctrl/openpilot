@@ -12,10 +12,6 @@ from numpy import interp
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.constants import WMACConstants
-import json
-import platform
-from openpilot.sunnypilot.falconpilot.config import get_traffic_light_profile
-from openpilot.sunnypilot.falconpilot.map_lookahead import MapPoiLookahead
 from typing import Literal
 
 # d-e2e, from modeldata.h
@@ -140,9 +136,6 @@ class DynamicExperimentalController:
     self._mpc = mpc
     self._params = params or Params()
     self._enabled: bool = self._params.get_bool("DynamicExperimentalControl")
-    self._tl_profile = get_traffic_light_profile()
-    self._mem_params = Params("/dev/shm/params") if platform.system() != "Darwin" else self._params
-    self._poi_lookahead = MapPoiLookahead()
     self._active: bool = False
     self._frame: int = 0
     self._urgency = 0.0
@@ -194,8 +187,6 @@ class DynamicExperimentalController:
   def _read_params(self) -> None:
     if self._frame % int(1. / DT_MDL) == 0:
       self._enabled = self._params.get_bool("DynamicExperimentalControl")
-      self._tl_profile = get_traffic_light_profile()
-      self._poi_lookahead.reload_if_changed()
 
   def mode(self) -> str:
     return self._mode_manager.get_mode()
@@ -237,28 +228,6 @@ class DynamicExperimentalController:
 
     # Slow down detection
     self._calculate_slow_down(md)
-
-    # OSM stop sign / traffic signal lookahead -> gentle early DEC prep (no phantom hard brake)
-    if self._tl_profile.enabled and not self._has_slow_down and self._v_ego_kph > 15.0:
-      try:
-        gps_raw = self._mem_params.get("LastGPSPosition")
-        if isinstance(gps_raw, bytes):
-          gps_raw = gps_raw.decode("utf-8", errors="ignore")
-        gps = json.loads(gps_raw) if isinstance(gps_raw, str) and gps_raw else (gps_raw if isinstance(gps_raw, dict) else None)
-        if gps and "latitude" in gps and "longitude" in gps and "bearing" in gps:
-          hit = self._poi_lookahead.query_ahead(
-            float(gps["latitude"]), float(gps["longitude"]), float(gps["bearing"]),
-            self._v_ego_kph / 3.6, max_dist_m=110.0
-          )
-          if hit is not None:
-            if hit.kind == "rail_crossing" and hit.ttc_s <= 6.5:
-              self._has_slow_down = True
-              self._urgency = max(self._urgency, 0.55)
-            elif hit.distance_m <= 80.0 and hit.ttc_s <= 5.0:
-              self._has_slow_down = True
-              self._urgency = max(self._urgency, 0.45)
-      except Exception:
-        pass
 
     # Slowness detection
     if not (self._standstill_count > 5) and not self._has_slow_down:
@@ -304,7 +273,7 @@ class DynamicExperimentalController:
     # Get expected distance based on current speed using tuned constants
     expected_distance = interp(self._v_ego_kph,
                                WMACConstants.SLOW_DOWN_BP,
-                               WMACConstants.SLOW_DOWN_DIST) * self._tl_profile.slow_down_dist_scale
+                               WMACConstants.SLOW_DOWN_DIST)
     self._expected_distance = expected_distance
 
     # Calculate urgency based on trajectory shortage
@@ -330,7 +299,7 @@ class DynamicExperimentalController:
     urgency_filtered = self._slow_down_filter.get_value() or 0.0
 
     # Update state with lower threshold for better stop detection
-    self._has_slow_down = urgency_filtered > (WMACConstants.SLOW_DOWN_PROB * self._tl_profile.slow_down_prob_mult)
+    self._has_slow_down = urgency_filtered > (WMACConstants.SLOW_DOWN_PROB * 0.8)
     self._urgency = urgency_filtered
 
   def _radarless_mode(self) -> None:
@@ -348,7 +317,7 @@ class DynamicExperimentalController:
 
     # Slow down scenarios: emergency for high urgency, normal for lower urgency
     if self._has_slow_down:
-      if self._urgency > self._tl_profile.emergency_urgency_th:
+      if self._urgency > 0.7:
         # Emergency: immediate blended mode for high urgency stops
         self._mode_manager.request_mode('blended', confidence=1.0, emergency=True)
       else:
@@ -380,7 +349,7 @@ class DynamicExperimentalController:
 
     # Slow down scenarios: emergency for high urgency, normal for lower urgency
     if self._has_slow_down:
-      if self._urgency > self._tl_profile.emergency_urgency_th:
+      if self._urgency > 0.7:
         # Emergency: immediate blended mode for high urgency stops
         self._mode_manager.request_mode('blended', confidence=1.0, emergency=True)
       else:

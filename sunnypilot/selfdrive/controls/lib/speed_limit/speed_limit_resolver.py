@@ -12,7 +12,6 @@ from openpilot.common.constants import CV
 from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
-from openpilot.sunnypilot.falconpilot.config import ResidentialRoadGuard
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
@@ -74,7 +73,6 @@ class SpeedLimitResolver:
     self.speed_limit_final = 0.
     self.speed_limit_final_last = 0.
     self.speed_limit_offset = 0.
-    self._residential_guard = ResidentialRoadGuard()
 
   def update_speed_limit_states(self) -> None:
     self.speed_limit_final = self.speed_limit + self.speed_limit_offset
@@ -186,21 +184,6 @@ class SpeedLimitResolver:
 
     self.speed_limit, self.distance, self.source = self._resolve_limit_sources(sm)
     self.speed_limit_offset = self._get_speed_limit_offset()
-
-    # Japan 2026-09 residential road (no centerline) 30 km/h guard & zone-30 zero-plus-offset
-    try:
-      md = sm[modelV2]
-      centerline_prob = float(md.laneLineProbs[2]) if len(md.laneLineProbs) > 2 else None
-      road_width_m = (
-        abs(float(md.roadEdges[1].y[0]) - float(md.roadEdges[0].y[0]))
-        if len(md.roadEdges) >= 2 and len(md.roadEdges[0].y) > 0 and len(md.roadEdges[1].y) > 0
-        else None
-      )
-      self.speed_limit, self.speed_limit_offset = self._residential_guard.apply(
-        self.speed_limit, self.speed_limit_offset, centerline_prob, road_width_m
-      )
-    except Exception:
-      pass
 
     self.update_speed_limit_states()
 

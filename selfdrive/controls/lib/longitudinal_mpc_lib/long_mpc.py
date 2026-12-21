@@ -5,7 +5,6 @@ import numpy as np
 from cereal import log
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.realtime import DT_MDL
-from openpilot.sunnypilot.falconpilot.config import apply_stop_margin_to_lead
 from openpilot.common.swaglog import cloudlog
 # WARNING: imports outside of constants will not trigger a rebuild
 from openpilot.selfdrive.modeld.constants import index_function
@@ -294,8 +293,8 @@ class LongitudinalMpc:
   def process_lead(self, lead):
     v_ego = self.x0[1]
     if lead is not None and lead.status:
+      x_lead = lead.dRel
       v_lead = lead.vLead
-      x_lead = apply_stop_margin_to_lead(lead.dRel, v_lead)
       a_lead = lead.aLeadK
       a_lead_tau = lead.aLeadTau
     else:

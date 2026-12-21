@@ -7,9 +7,9 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
-from openpilot.sunnypilot.falconpilot.config import get_curve_profile
 from openpilot.sunnypilot.navd.helpers import coordinate_from_param, Coordinate
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.curve_offset import bounded_target, normalize
 
 MapState = VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.MapState
 
@@ -73,6 +73,8 @@ class SmartCruiseControlMap:
 
   def __init__(self):
     self.params = Params()
+    self.offset_kph = 0
+    self.requested_v_target = V_CRUISE_UNSET
     self.mem_params = Params("/dev/shm/params") if platform.system() != "Darwin" else self.params
     self.enabled = self.params.get_bool("SmartCruiseControlMap")
     self.long_enabled = False
@@ -84,17 +86,18 @@ class SmartCruiseControlMap:
     self.target_lat = 0.0
     self.target_lon = 0.0
     self.frame = -1
+    self._stock_point = self._offset_point = (0.0, 0.0, 0.0)
+    self._point_offset_kph = 0
 
     self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
     self.target_velocities = velocities_from_param("MapTargetVelocities", self.mem_params) or []
 
-    self._curve_profile = get_curve_profile()
-    self.target_jerk = self._curve_profile.target_jerk
-    self.target_offset = self._curve_profile.target_offset
-
   def get_v_target_from_control(self) -> float:
+    # Lookahead already applied the reduction. Do not subtract it twice.
+    self.requested_v_target = V_CRUISE_UNSET
     if self.is_active:
-      return max(self.v_target, MIN_V)
+      self.requested_v_target = max(self.v_target, MIN_V)
+      return self.requested_v_target
 
     return V_CRUISE_UNSET
 
@@ -104,9 +107,6 @@ class SmartCruiseControlMap:
   def update_params(self):
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlMap")
-      self._curve_profile = get_curve_profile()
-      self.target_jerk = self._curve_profile.target_jerk
-      self.target_offset = self._curve_profile.target_offset
 
   def update_calculations(self) -> None:
     self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
@@ -137,26 +137,46 @@ class SmartCruiseControlMap:
     forward_points = self.target_velocities[min_idx:]
     forward_distances = distances[min_idx:]
 
+    # Keep stock lookahead and retention independent. The adjusted pass can
+    # start slowing earlier, but cannot displace a lower retained stock target.
+    self._stock_point = self._select_target(forward_points, forward_distances, self._stock_point, 0)
+    chosen = self._stock_point
+    delta = normalize(self.offset_kph) if self.enabled and self.long_enabled and not self.long_override else 0
+    if delta < 0:
+      if self._point_offset_kph != delta:
+        self._offset_point = (0.0, 0.0, 0.0)
+      self._offset_point = self._select_target(forward_points, forward_distances, self._offset_point, delta)
+      stock_v, lat, lon = chosen
+      # Stock's 100 m/s default means there is no map target.
+      if 0 < stock_v < 100.0:
+        chosen = (bounded_target(stock_v, delta), lat, lon)
+      if 0 < self._offset_point[0] < chosen[0]:
+        chosen = self._offset_point
+    self._point_offset_kph = delta
+    self.v_target, self.target_lat, self.target_lon = chosen
+
+  def _select_target(self, forward_points, forward_distances, previous, offset_kph):
+    previous_v, previous_lat, previous_lon = previous
     # find velocities that we are within the distance we need to adjust for
     valid_velocities = []
     for i in range(len(forward_points)):
       target_velocity = forward_points[i]
       tlat = target_velocity["latitude"]
       tlon = target_velocity["longitude"]
-      tv = target_velocity["velocity"]
+      tv = bounded_target(target_velocity["velocity"], offset_kph)
       if tv > self.v_ego:
         continue
 
       d = forward_distances[i]
 
       a_diff = (self.a_ego - TARGET_ACCEL)
-      accel_t = abs(a_diff / self.target_jerk)
-      min_accel_v = calculate_velocity(accel_t, self.target_jerk, self.a_ego, self.v_ego)
+      accel_t = abs(a_diff / TARGET_JERK)
+      min_accel_v = calculate_velocity(accel_t, TARGET_JERK, self.a_ego, self.v_ego)
 
       max_d = 0
       if tv > min_accel_v:
         # calculate time needed based on target jerk
-        a = 0.5 * self.target_jerk
+        a = 0.5 * TARGET_JERK
         b = self.a_ego
         c = self.v_ego - tv
         t_a = -1 * ((b**2 - 4 * a * c) ** 0.5 + b) / 2 * a
@@ -168,16 +188,16 @@ class SmartCruiseControlMap:
         if isinstance(t, complex):
           continue
 
-        max_d = max_d + calculate_distance(t, self.target_jerk, self.a_ego, self.v_ego)
+        max_d = max_d + calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
       else:
         t = accel_t
-        max_d = calculate_distance(t, self.target_jerk, self.a_ego, self.v_ego)
+        max_d = calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
 
         # calculate additional time needed based on target accel
         t = abs((min_accel_v - tv) / TARGET_ACCEL)
         max_d += calculate_distance(t, 0, TARGET_ACCEL, min_accel_v)
 
-      if d < max_d + tv * self.target_offset:
+      if d < max_d + tv * TARGET_OFFSET:
         valid_velocities.append((float(tv), tlat, tlon))
 
     # Find the smallest velocity we need to adjust for
@@ -190,26 +210,19 @@ class SmartCruiseControlMap:
         target_lat = lat
         target_lon = lon
 
-    if self.v_target < min_v and not (self.target_lat == 0 and self.target_lon == 0):
+    if previous_v < min_v and not (previous_lat == 0 and previous_lon == 0):
       for i in range(len(forward_points)):
         target_velocity = forward_points[i]
         tlat = target_velocity["latitude"]
         tlon = target_velocity["longitude"]
-        tv = target_velocity["velocity"]
+        tv = bounded_target(target_velocity["velocity"], offset_kph)
         if tv > self.v_ego:
           continue
 
-        if tlat == self.target_lat and tlon == self.target_lon and tv == self.v_target:
-          return
+        if tlat == previous_lat and tlon == previous_lon and tv == previous_v:
+          return previous
 
-      # not found so let's reset
-      self.v_target = 0.0
-      self.target_lat = 0.0
-      self.target_lon = 0.0
-
-    self.v_target = min_v
-    self.target_lat = target_lat
-    self.target_lon = target_lon
+    return min_v, target_lat, target_lon
 
   def _update_state_machine(self) -> tuple[bool, bool]:
     # ENABLED, TURNING

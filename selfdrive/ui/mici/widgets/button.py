@@ -153,13 +153,6 @@ class BigButton(Widget):
     return int(self._rect.width - self.LABEL_HORIZONTAL_PADDING * 2 - icon_size)
 
   def _get_label_font_size(self):
-    if self.text and not self.text.isascii():
-      max_line = max((len(line) for line in self.text.splitlines()), default=0)
-      if max_line <= 6:
-        return 34
-      if max_line <= 8:
-        return 28
-      return 24
     if len(self.text) <= 18:
       return 48
     else:
@@ -179,7 +172,6 @@ class BigButton(Widget):
 
   def set_value(self, value: str):
     self.value = value
-    self._sub_label.set_font_size(26 if (value and not value.isascii()) else 36)
     self._sub_label.set_text(value)
     self._update_label_layout()
 

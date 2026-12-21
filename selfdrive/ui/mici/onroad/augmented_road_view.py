@@ -153,12 +153,6 @@ class AugmentedRoadView(CameraView):
     self._model_renderer = ModelRenderer()
     self._hud_renderer = HudRenderer()
     self._alert_renderer = AlertRenderer()
-    # Falcon: navigation guidance card (display only). If it cannot load, the road view works as before.
-    try:
-      from openpilot.sunnypilot.falconpilot.nav_display import NavCard
-      self._falcon_nav = NavCard()
-    except Exception:
-      self._falcon_nav = None
     self._driver_state_renderer = DriverStateRenderer()
     self._confidence_ball = ConfidenceBall()
     self._offroad_label = UnifiedLabel("start the car to\nuse sunnypilot", 54, FontWeight.DISPLAY,
@@ -240,8 +234,6 @@ class AugmentedRoadView(CameraView):
                                                alert_to_render.visual_alert == car.CarControl.HUDControl.VisualAlert.steerRequired)
     self._alert_renderer.render(self._content_rect)
     self._hud_renderer.render(self._content_rect)
-    if self._falcon_nav is not None:
-      self._falcon_nav.render(self._content_rect, alert_to_render is None)
 
     # Draw fake rounded border
     rl.draw_rectangle_rounded_lines_ex(self._content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)

@@ -1,0 +1,41 @@
+{
+  "metadata": {
+    "dataset_type": "SYNTHETIC_FIXTURE_ONLY_NOT_REAL_3_ROUTE_OSM_EXTRACT",
+    "source": "Synthetic offline test geometry for FP-ITEM10-WRONGWAY-SHADOW C1 unit/synthetic verification",
+    "created_date_jst": "2026-12-21",
+    "real_3_route_status": "PENDING_LOCAL_OSM_EXTRACT_FROM_3_ROUTE_GPS_BBOXES",
+    "note": "Real 3-route GPS coordinates and Overpass/OSM network access are unavailable in the offline VM. Replace with real 3-route OSM oneway ways (same schema) for local 78-segment A1/A6 replay."
+  },
+  "ways": [
+    {
+      "osm_way_id": "way/100001",
+      "oneway": "yes",
+      "highway": "motorway_link",
+      "name": "Synthetic Northbound Oneway Ramp",
+      "coords": [
+        [35.680000, 139.767000],
+        [35.682000, 139.767000]
+      ]
+    },
+    {
+      "osm_way_id": "way/100002",
+      "oneway": "-1",
+      "highway": "primary",
+      "name": "Synthetic Westbound Reversed Oneway",
+      "coords": [
+        [35.690000, 139.770000],
+        [35.690000, 139.773000]
+      ]
+    },
+    {
+      "osm_way_id": "way/100003",
+      "oneway": "no",
+      "highway": "residential",
+      "name": "Synthetic Bidirectional Street (MUST be ignored)",
+      "coords": [
+        [35.700000, 139.780000],
+        [35.702000, 139.780000]
+      ]
+    }
+  ]
+}

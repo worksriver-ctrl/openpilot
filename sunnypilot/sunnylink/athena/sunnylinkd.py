@@ -231,12 +231,33 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
     raise
 
 
+_CURVE_OFFSET_KEY = "CurveSpeedOffsetKph"
+_CURVE_OFFSET_VALID_BYTES = frozenset(str(n).encode("ascii") for n in range(-10, 1))
+
+
+def _is_valid_curve_speed_offset(value: str, compression: bool) -> bool:
+  """Validate CurveSpeedOffsetKph wire payload strictly within canonical integer -10..0."""
+  if not isinstance(value, str) or not value:
+    return False
+  try:
+    raw = base64.b64decode(value.encode("ascii"), validate=True)
+    if compression:
+      raw = gzip.decompress(raw)
+  except Exception:
+    return False
+  return raw in _CURVE_OFFSET_VALID_BYTES
+
+
 @dispatcher.add_method
 def saveParams(params_to_update: dict[str, str], compression: bool = False) -> None:
   for key, value in params_to_update.items():
     # disallow modifications to blocked parameters
     if key in BLOCKED_PARAMS:
       cloudlog.warning(f"sunnylinkd.saveParams.blocked: Attempted to modify blocked parameter '{key}'")
+      continue
+
+    if key == _CURVE_OFFSET_KEY and not _is_valid_curve_speed_offset(value, compression):
+      cloudlog.warning("sunnylinkd.saveParams.invalid_curve_offset: Rejected out-of-range CurveSpeedOffsetKph value")
       continue
 
     try:

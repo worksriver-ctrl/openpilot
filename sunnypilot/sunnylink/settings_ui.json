@@ -1017,6 +1017,50 @@
                   ]
                 }
               ]
+            },
+            {
+              "key": "CurveSpeedOffsetKph",
+              "widget": "option",
+              "title": "カーブ目標速度の補正",
+              "description": "地図・カメラ共通。カーブの目標速度を純正値から最大 10 km/h 下げます。1 km/h 刻みで、0 は純正値です。",
+              "min": -10,
+              "max": 0,
+              "step": 1,
+              "unit": "km/h",
+              "visibility": [
+                {
+                  "type": "any",
+                  "conditions": [
+                    {
+                      "type": "capability",
+                      "field": "has_longitudinal_control",
+                      "equals": true
+                    },
+                    {
+                      "type": "capability",
+                      "field": "has_icbm",
+                      "equals": true
+                    }
+                  ]
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "any",
+                  "conditions": [
+                    {
+                      "type": "capability",
+                      "field": "has_longitudinal_control",
+                      "equals": true
+                    },
+                    {
+                      "type": "capability",
+                      "field": "has_icbm",
+                      "equals": true
+                    }
+                  ]
+                }
+              ]
             }
           ]
         }
