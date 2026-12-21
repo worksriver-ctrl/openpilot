@@ -238,15 +238,15 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   EventNameSP.falconStop: {
     ET.WARNING: Alert(
-      "Falcon Pilot: stopping",
-      "Stop sign / red light",
+      "停止します",
+      "一時停止／赤信号",
       AlertStatus.normal, AlertSize.small,
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, 2.),
   },
 
   EventNameSP.falconLeadAlert: {
     ET.WARNING: Alert(
-      "Falcon Pilot: stopped vehicle ahead",
+      "前方に停止車両",
       "",
       AlertStatus.normal, AlertSize.small,
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, 2.),
@@ -254,7 +254,7 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   EventNameSP.falconBicycleAlert: {
     ET.WARNING: Alert(
-      "Falcon Pilot: slow vehicle / bicycle ahead",
+      "前方に低速車両／自転車",
       "",
       AlertStatus.normal, AlertSize.small,
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 2.),
@@ -262,7 +262,7 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   EventNameSP.falconWrongWayAlert: {
     ET.WARNING: Alert(
-      "Falcon Pilot: wrong way?",
+      "逆走の可能性",
       "",
       AlertStatus.normal, AlertSize.mid,
       Priority.HIGH, VisualAlert.none, AudibleAlert.warningSoft, 3.),
@@ -270,7 +270,7 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   EventNameSP.falconResidential30: {
     ET.WARNING: Alert(
-      "Falcon Pilot: residential 30 km/h",
+      "生活道路 30km/h",
       "",
       AlertStatus.normal, AlertSize.small,
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 2.),

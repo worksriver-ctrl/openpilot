@@ -181,7 +181,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # bicycle-proxy caps + alerts. Fail-safe to stock on any error.
     try:
       def _lead(msg):
-        return {"status": bool(msg.status), "dRel": float(msg.dRel), "vLead": float(msg.vLead)}
+        return {"status": bool(msg.status), "dRel": float(msg.dRel), "vLead": float(msg.vLead), "yRel": float(msg.yRel)}
       falcon_out = self.falcon.update(
         enabled=bool(sm['selfdriveState'].enabled) and not reset_state,
         v_ego=float(v_ego),
