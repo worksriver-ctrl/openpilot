@@ -344,6 +344,10 @@ struct OnroadEventSP @0xda96579883444c35 {
     speedLimitChanged @21;
     speedLimitPending @22;
     e2eChime @23;
+    falconStop @24;
+    falconLeadAlert @25;
+    falconBicycleAlert @26;
+    falconWrongWayAlert @27;
   }
 }
 

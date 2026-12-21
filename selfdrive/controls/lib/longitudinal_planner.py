@@ -16,6 +16,8 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from cereal import custom
+from openpilot.sunnypilot.falcon.falcon_control import FalconController
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
@@ -61,6 +63,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
     self.output_a_target = 0.0
     self.output_should_stop = False
+    self.falcon = FalconController(dt=dt)
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
@@ -173,6 +176,28 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
     self.output_a_target = np.clip(output_a_target, accel_clip[0], accel_clip[1])
     self.prev_accel_clip = accel_clip
+
+    # Falcon Pilot V3: stop-sign/red-signal braking, stopped-lead and
+    # bicycle-proxy caps + alerts. Fail-safe to stock on any error.
+    try:
+      def _lead(msg):
+        return {"status": bool(msg.status), "dRel": float(msg.dRel), "vLead": float(msg.vLead)}
+      falcon_out = self.falcon.update(
+        enabled=bool(sm['selfdriveState'].enabled) and not reset_state,
+        v_ego=float(v_ego),
+        gas_pressed=bool(sm['carState'].gasPressed),
+        brake_pressed=bool(sm['carState'].brakePressed),
+        standstill=bool(sm['carState'].standstill),
+        model_should_stop=bool(output_should_stop_e2e),
+        lead_one=_lead(sm['radarState'].leadOne),
+        lead_two=_lead(sm['radarState'].leadTwo))
+      if falcon_out.a_cap < self.output_a_target:
+        self.output_a_target = float(max(falcon_out.a_cap, accel_clip[0]))
+      self.output_should_stop = bool(self.output_should_stop or falcon_out.should_stop)
+      for alert_name in falcon_out.alerts:
+        self.events_sp.add(getattr(custom.OnroadEventSP.EventName, alert_name))
+    except Exception:
+      cloudlog.exception("Falcon V3 control failed; stock behaviour")
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')

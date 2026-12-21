@@ -236,6 +236,38 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleHigh, 5.),
   },
 
+  EventNameSP.falconStop: {
+    ET.WARNING: Alert(
+      "Falcon Pilot: stopping",
+      "Stop sign / red light",
+      AlertStatus.normal, AlertSize.small,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 2.),
+  },
+
+  EventNameSP.falconLeadAlert: {
+    ET.WARNING: Alert(
+      "Falcon Pilot: stopped vehicle ahead",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 2.),
+  },
+
+  EventNameSP.falconBicycleAlert: {
+    ET.WARNING: Alert(
+      "Falcon Pilot: slow vehicle / bicycle ahead",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 2.),
+  },
+
+  EventNameSP.falconWrongWayAlert: {
+    ET.WARNING: Alert(
+      "Falcon Pilot: wrong way?",
+      "",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.HIGH, VisualAlert.none, AudibleAlert.warningSoft, 3.),
+  },
+
   EventNameSP.e2eChime: {
     ET.PERMANENT: Alert(
       "",
