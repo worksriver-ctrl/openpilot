@@ -190,14 +190,18 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         standstill=bool(sm['carState'].standstill),
         model_should_stop=bool(output_should_stop_e2e),
         lead_one=_lead(sm['radarState'].leadOne),
-        lead_two=_lead(sm['radarState'].leadTwo))
+        lead_two=_lead(sm['radarState'].leadTwo),
+        map_speed_limit=float(sm['liveMapDataSP'].speedLimit),
+        map_speed_limit_valid=bool(sm['liveMapDataSP'].speedLimitValid))
       if falcon_out.a_cap < self.output_a_target:
         self.output_a_target = float(max(falcon_out.a_cap, accel_clip[0]))
       self.output_should_stop = bool(self.output_should_stop or falcon_out.should_stop)
+      for det in falcon_out.detections:
+        cloudlog.info(f"Falcon detection recorded: {det} v_ego={v_ego:.2f}")
       for alert_name in falcon_out.alerts:
         self.events_sp.add(getattr(custom.OnroadEventSP.EventName, alert_name))
     except Exception:
-      cloudlog.exception("Falcon V3 control failed; stock behaviour")
+      cloudlog.exception("Falcon V4 control failed; stock behaviour")
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')

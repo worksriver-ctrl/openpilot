@@ -268,6 +268,14 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.HIGH, VisualAlert.none, AudibleAlert.warningSoft, 3.),
   },
 
+  EventNameSP.falconResidential30: {
+    ET.WARNING: Alert(
+      "Falcon Pilot: residential 30 km/h",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 2.),
+  },
+
   EventNameSP.e2eChime: {
     ET.PERMANENT: Alert(
       "",

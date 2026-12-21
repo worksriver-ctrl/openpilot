@@ -348,6 +348,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     falconLeadAlert @25;
     falconBicycleAlert @26;
     falconWrongWayAlert @27;
+    falconResidential30 @28;
   }
 }
 

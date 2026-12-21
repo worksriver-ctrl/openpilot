@@ -10,20 +10,20 @@ POT_FILE = os.path.join(str(TRANSLATIONS_DIR), "app.pot")
 
 
 def update_translations():
+  # Falcon Pilot: stock walked only widgets/layouts/onroad (211 strings),
+  # leaving most UI strings untranslatable. Walk the whole selfdrive/ui
+  # tree (557 strings at HEAD 802cfde) so Japanese coverage is complete.
   files = []
-  for root, _, filenames in chain(os.walk(SYSTEM_UI_DIR),
-                                  os.walk(os.path.join(UI_DIR, "widgets")),
-                                  os.walk(os.path.join(UI_DIR, "layouts")),
-                                  os.walk(os.path.join(UI_DIR, "onroad"))):
+  for root, _, filenames in chain(os.walk(SYSTEM_UI_DIR), os.walk(UI_DIR)):
+    if os.path.basename(root) == "translations":
+      continue
     for filename in filenames:
       if filename.endswith(".py"):
         files.append(os.path.relpath(os.path.join(root, filename), BASEDIR))
 
-  # Extract translatable strings and generate .pot template
-  entries = extract_strings(files, BASEDIR)
+  entries = extract_strings(sorted(set(files)), BASEDIR)
   generate_pot(entries, POT_FILE)
 
-  # Generate/update translation files for each language
   for name in multilang.languages.values():
     po_file = os.path.join(TRANSLATIONS_DIR, f"app_{name}.po")
     if os.path.exists(po_file):

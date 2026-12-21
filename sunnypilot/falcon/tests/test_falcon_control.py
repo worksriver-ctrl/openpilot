@@ -99,6 +99,53 @@ class TestFalcon(unittest.TestCase):
     o = c.update(**base(lead_one={"status": True, "dRel": "x", "vLead": None}))
     self.assertEqual(o.a_cap, math.inf)
 
+  def test_wrong_way_oncoming_alert_and_cap(self):
+    c = FalconController()
+    lead = {"status": True, "dRel": 40.0, "vLead": -8.0}
+    alerts, dets = [], []
+    for _ in range(10):
+      o = c.update(**base(v_ego=10.0, lead_one=lead))
+      alerts += o.alerts; dets += o.detections
+    self.assertIn("falconWrongWayAlert", alerts)
+    self.assertIn("wrong_way_oncoming", dets)
+    self.assertLessEqual(o.a_cap, -0.8)
+    self.assertGreaterEqual(o.a_cap, MAX_DECEL)
+
+  def test_wrong_way_no_false_on_slow_lead(self):
+    c = FalconController()
+    lead = {"status": True, "dRel": 40.0, "vLead": 5.0}
+    for _ in range(10):
+      o = c.update(**base(v_ego=10.0, lead_one=lead))
+    self.assertNotIn("falconWrongWayAlert", o.alerts)
+
+  def test_residential30_gentle_cap_and_record(self):
+    c = FalconController()
+    alerts, dets = [], []
+    for _ in range(25):
+      o = c.update(**base(v_ego=12.0, map_speed_limit=30/3.6, map_speed_limit_valid=True))
+      alerts += o.alerts; dets += o.detections
+    self.assertEqual(o.a_cap, -0.8)
+    self.assertIn("falconResidential30", alerts)
+    self.assertIn("residential_30", dets)
+
+  def test_residential30_no_effect_at_limit_or_invalid(self):
+    c = FalconController()
+    for _ in range(25):
+      o = c.update(**base(v_ego=8.0, map_speed_limit=30/3.6, map_speed_limit_valid=True))
+    self.assertEqual(o.a_cap, math.inf)
+    c = FalconController()
+    for _ in range(25):
+      o = c.update(**base(v_ego=12.0, map_speed_limit=30/3.6, map_speed_limit_valid=False))
+    self.assertEqual(o.a_cap, math.inf)
+
+  def test_detection_recorded_once_per_transition(self):
+    c = FalconController()
+    dets = []
+    for _ in range(30):
+      o = c.update(**base(v_ego=12.0, map_speed_limit=30/3.6, map_speed_limit_valid=True))
+      dets += o.detections
+    self.assertEqual(dets.count("residential_30"), 1)
+
 
 if __name__ == "__main__":
   unittest.main()
