@@ -4,10 +4,6 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-import re
-import socket
-import time
-
 import pyray as rl
 
 from collections.abc import Callable
@@ -25,12 +21,6 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.system.version import sunnylink_consent_version, sunnylink_consent_declined
-
-
-
-def _backup_metadata(sm):
-  return {entry.key: entry.value for entry in sm["backupManagerSP"].currentBackup.backupMetadata}
-
 
 class SunnylinkInfo(Widget):
   def __init__(self):
@@ -67,7 +57,8 @@ class SunnylinkLayoutMici(NavScroller):
   def __init__(self, back_callback: Callable):
     super().__init__()
     self.set_back_callback(back_callback)
-    self._pending = None
+    self._restore_in_progress = False
+    self._backup_in_progress = False
     self._sunnylink_enabled = ui_state.params.get("SunnylinkEnabled")
 
     self._sunnylink_info = SunnylinkInfo()
@@ -158,116 +149,84 @@ class SunnylinkLayoutMici(NavScroller):
   def _sunnylink_uploader_callback(state: bool):
     ui_state.params.put_bool("EnableSunnylinkUploader", state)
 
-  def _action_offer(self, restore):
-    # UI hints and slide recheck. Only the manager owns the continuous gate.
-    sm = ui_state.sm
-    now = time.monotonic_ns()
-    try:
-      if ui_state.params.get("SunnylinkEnabled") is not True or self._pending:
-        return None
-      services = {'backupManagerSP': 2_000_000_000, 'deviceState': 1_000_000_000}
-      if restore:
-        services.update({s: 100_000_000 for s in ('carState', 'selfdriveState', 'selfdriveStateSP', 'carControl')})
-      for s, limit in services.items():
-        if not (sm.seen[s] is True and sm.valid[s] is True and sm.alive[s] is True
-                and 0 < sm.logMonoTime[s] <= now < sm.logMonoTime[s] + limit):
-          return None
-      if sm['deviceState'].started is not restore or ui_state.is_onroad() is not restore:
-        return None
-      if restore:
-        car, ss, sp, cc = (sm[k] for k in ('carState', 'selfdriveState', 'selfdriveStateSP', 'carControl'))
-        if not (str(car.gearShifter) == 'park' and car.standstill is True and car.parkingBrake is True
-                and car.canValid is True and car.canTimeout is False and type(car.vEgo) is float and car.vEgo == 0.
-                and sp._has('mads') is True
-                and all(x.enabled is False and x.active is False and str(x.state) == 'disabled' for x in (ss, sp.mads))
-                and cc.enabled is False and cc.latActive is False and cc.longActive is False):
-          return None
-      meta = _backup_metadata(sm)
-      ticket = meta['fp17.offer']
-      if meta['fp17.action'] == ('restore' if restore else 'backup') and re.fullmatch('[0-9a-f]{32}', ticket):
-        return ticket
-    except Exception:
-      return None
-    return None
-
   def _handle_backup_restore_btn(self, restore: bool = False):
-    ticket = self._action_offer(restore)
-    if not ticket:
-      return
     lbl = tr("slide to restore") if restore else tr("slide to backup")
     icon = gui_app.texture("icons_mici/settings/device/update.png", 64, 64)
-    dlg = BigConfirmationDialog(lbl, icon, confirm_callback=lambda: self._confirm(restore, ticket))
+    dlg = BigConfirmationDialog(lbl, icon, confirm_callback=self._restore_handler if restore else self._backup_handler)
     gui_app.push_widget(dlg)
 
-  def _confirm(self, restore, ticket):
-    if self._pending:
-      return
-    now = time.monotonic_ns()
-    if not ticket or ticket != self._action_offer(restore):
-      self._show_problem()
-      return
-    action = 'restore' if restore else 'backup'
-    packet = f'{ticket}:{action}:{now}'.encode('ascii')
-    try:
-      # One nonblocking local send. No persistent command, retry or legacy fallback.
-      with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
-        client.setblocking(False)
-        if client.sendto(packet, b'\0fp17.' + ticket.encode('ascii')) != len(packet):
-          raise OSError('incomplete request')
-    except OSError:
-      self._show_problem()
-      return
-    self._pending = (restore, ticket, now)
+  def _backup_handler(self):
+    self._backup_in_progress = True
     self._backup_btn.set_enabled(False)
-    self._restore_btn.set_enabled(False)
+    ui_state.params.put_bool("BackupManager_CreateBackup", True)
 
-  def _show_problem(self, detail=''):
-    self._pending = None
-    gui_app.push_widget(BigDialog(title=tr("result unconfirmed"),
-                                  description=detail or tr("Check settings before trying again.")))
+  def _restore_handler(self):
+    self._restore_in_progress = True
+    self._restore_btn.set_enabled(False)
+    ui_state.params.put("BackupManager_RestoreVersion", "latest")
 
   def handle_backup_restore_progress(self):
-    if self._pending:
-      restore, ticket, sent = self._pending
-      self._backup_btn.set_enabled(False)
-      self._restore_btn.set_enabled(False)
-      button = self._restore_btn if restore else self._backup_btn
-      try:
-        sm, now = ui_state.sm, time.monotonic_ns()
-        if not sent <= now < sent + 30_000_000_000:
-          self._show_problem()
-          return
-        meta = _backup_metadata(sm)
-        state = sm["backupManagerSP"]
-        stamp = sm.logMonoTime['backupManagerSP']
-        matched = (sm.seen['backupManagerSP'] is True and sm.alive['backupManagerSP'] is True
-                   and sm.valid['backupManagerSP'] is True and sent <= stamp <= now
-                   and now - stamp < 2_000_000_000 and meta.get('fp17.result') == ticket)
-        if matched:
-          status = state.restoreStatus if restore else state.backupStatus
-          if status == custom.BackupManagerSP.Status.failed:
-            detail = ''
-            if restore and 'fp17.total' in meta:
-              detail = tr("Verified / total") + f" {int(meta['fp17.verified'])} / {int(meta['fp17.total'])}"
-            self._show_problem(detail)
-            return
-          if status == custom.BackupManagerSP.Status.completed:
-            self._pending = None
-            # No restart prompt during an ignition-on restore.
-            title = tr("settings restored") if restore else tr("settings backed up")
-            gui_app.push_widget(BigDialog(title=title, description=""))
-            return
-          if status == custom.BackupManagerSP.Status.inProgress:
-            amount = state.restoreProgress if restore else state.backupProgress
-            button.set_value(f"{int(amount)}%")
-      except Exception:
-        self._show_problem()
-      return
+    sunnylink_backup_manager = ui_state.sm["backupManagerSP"]
 
-    self._backup_btn.set_enabled(bool(self._action_offer(False)))
-    self._restore_btn.set_enabled(bool(self._action_offer(True)))
-    self._backup_btn.set_value("")
-    self._restore_btn.set_value("")
+    backup_status = sunnylink_backup_manager.backupStatus
+    restore_status = sunnylink_backup_manager.restoreStatus
+    backup_progress = sunnylink_backup_manager.backupProgress
+    restore_progress = sunnylink_backup_manager.restoreProgress
+
+    if self._backup_in_progress:
+      self._restore_btn.set_enabled(False)
+      self._backup_btn.set_enabled(False)
+
+      if backup_status == custom.BackupManagerSP.Status.inProgress:
+        self._backup_in_progress = True
+        self._backup_btn.set_text(tr("backing up"))
+        text = tr(f"{backup_progress}%")
+        self._backup_btn.set_value(text)
+
+      elif backup_status == custom.BackupManagerSP.Status.failed:
+        self._backup_in_progress = False
+        self._backup_btn.set_enabled(not ui_state.is_onroad())
+        self._backup_btn.set_text(tr("backup"))
+        self._backup_btn.set_value(tr("failed"))
+
+      elif (backup_status == custom.BackupManagerSP.Status.completed or
+            (backup_status == custom.BackupManagerSP.Status.idle and backup_progress == 100.0)):
+        self._backup_in_progress = False
+        gui_app.push_widget(BigDialog(title=tr("settings backed up"), description=""))
+        self._backup_btn.set_enabled(not ui_state.is_onroad())
+
+    elif self._restore_in_progress:
+      self._restore_btn.set_enabled(False)
+      self._backup_btn.set_enabled(False)
+
+      if restore_status == custom.BackupManagerSP.Status.inProgress:
+        self._restore_in_progress = True
+        self._restore_btn.set_text(tr("restoring"))
+        text = tr(f"{restore_progress}%")
+        self._restore_btn.set_value(text)
+
+      elif restore_status == custom.BackupManagerSP.Status.failed:
+        self._restore_in_progress = False
+        self._restore_btn.set_enabled(not ui_state.is_onroad())
+        self._restore_btn.set_text(tr("restore"))
+        self._restore_btn.set_value(tr("failed"))
+        gui_app.push_widget(BigDialog(title=tr("unable to restore"), description="try again later."))
+
+      elif (restore_status == custom.BackupManagerSP.Status.completed or
+            (restore_status == custom.BackupManagerSP.Status.idle and restore_progress == 100.0)):
+        self._restore_in_progress = False
+        gui_app.push_widget(BigConfirmationDialog(
+          title="slide to restart", icon=gui_app.texture("icons_mici/settings/device/reboot.png", 64, 64),
+          confirm_callback=lambda: gui_app.request_close()))
+
+    else:
+      can_enable = self._sunnylink_enabled and not ui_state.is_onroad()
+      self._backup_btn.set_enabled(can_enable)
+      self._backup_btn.set_text(tr("backup settings"))
+      self._backup_btn.set_value("")
+      self._restore_btn.set_enabled(can_enable)
+      self._restore_btn.set_text(tr("restore settings"))
+      self._restore_btn.set_value("")
 
 
 class SunnylinkPairBigButton(BigButton):
