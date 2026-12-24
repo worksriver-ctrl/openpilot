@@ -74,6 +74,12 @@ class SunnylinkLayoutMici(NavScroller):
     self._restore_btn.set_click_callback(lambda: self._handle_backup_restore_btn(restore=True))
     self._sunnylink_uploader_toggle = BigToggle(text=tr("sunnylink uploader"), initial_state=False,
                                                 toggle_callback=self._sunnylink_uploader_callback)
+    # FalconPilot v2: QRリンク（公式ペアリングとは別系統）。
+    # Comma 4 (mici) の実画面はこちらのレイアウトのため、ここへ追加する。
+    self._falconpilot_pairing_toggle = BigToggle(text=tr("falconpilot pairing"), initial_state=False,
+                                                  toggle_callback=self._falconpilot_pairing_toggle_callback)
+    self._falconpilot_pair_btn = BigButton(tr("falconpilot pair"), "")
+    self._falconpilot_pair_btn.set_click_callback(self._handle_falconpilot_pair_btn)
 
     self._scroller.add_widgets([
       self._sunnylink_info,
@@ -82,7 +88,9 @@ class SunnylinkLayoutMici(NavScroller):
       self._sunnylink_pair_button,
       self._backup_btn,
       self._restore_btn,
-      self._sunnylink_uploader_toggle
+      self._sunnylink_uploader_toggle,
+      self._falconpilot_pairing_toggle,
+      self._falconpilot_pair_btn
     ])
 
   def _update_state(self):
@@ -95,6 +103,14 @@ class SunnylinkLayoutMici(NavScroller):
     self._restore_btn.set_visible(self._sunnylink_enabled)
     self._sunnylink_uploader_toggle.set_visible(self._sunnylink_enabled)
     self.handle_backup_restore_progress()
+
+    try:
+      falconpilot_enabled = bool(ui_state.params.get_bool("FalconPilotPairingEnabled"))
+    except Exception:
+      falconpilot_enabled = False
+    self._falconpilot_pairing_toggle.set_checked(falconpilot_enabled)
+    self._falconpilot_pairing_toggle.set_enabled(not ui_state.is_onroad())
+    self._falconpilot_pair_btn.set_enabled(falconpilot_enabled and not ui_state.is_onroad())
 
     self._sunnylink_info.device_id_text.set_text(ui_state.params.get("SunnylinkDongleId") or UNREGISTERED_SUNNYLINK_DONGLE_ID)
     self._sunnylink_info.sponsor_text.set_text(ui_state.sunnylink_state.get_sponsor_tier().name.lower() or "N/A")
@@ -148,6 +164,33 @@ class SunnylinkLayoutMici(NavScroller):
   @staticmethod
   def _sunnylink_uploader_callback(state: bool):
     ui_state.params.put_bool("EnableSunnylinkUploader", state)
+
+  @staticmethod
+  def _falconpilot_pairing_toggle_callback(state: bool):
+    try:
+      ui_state.params.put_bool("FalconPilotPairingEnabled", state)
+    except Exception:
+      pass
+    ui_state.update_params()
+
+  def _handle_falconpilot_pair_btn(self):
+    # 走行中は開かない。公式QRではなくFalconPilot用QRだけを出す。
+    # import失敗時も公式QRへ落とさず、エラー表示で止める（fail-closed）。
+    if ui_state.is_onroad():
+      return
+    try:
+      from openpilot.common.api.base import BaseApi
+      from openpilot.sunnypilot.falconpilot.falconpilot_pairing.wiring import build_controller, make_is_online
+      from openpilot.system.ui.sunnypilot.widgets.falconpilot_pairing_dialog import FalconPilotPairingDialog
+      controller = build_controller(
+        params=ui_state.params,
+        key_pair=BaseApi.get_key_pair(),
+        is_offroad=lambda: not ui_state.is_onroad(),
+        is_online=make_is_online(ui_state.sm),
+      )
+      gui_app.push_widget(FalconPilotPairingDialog(controller))
+    except Exception:
+      gui_app.push_widget(BigDialog(tr("falconpilot pairing"), tr("could not start pairing")))
 
   def _handle_backup_restore_btn(self, restore: bool = False):
     lbl = tr("slide to restore") if restore else tr("slide to backup")
@@ -210,13 +253,13 @@ class SunnylinkLayoutMici(NavScroller):
         self._restore_btn.set_enabled(not ui_state.is_onroad())
         self._restore_btn.set_text(tr("restore"))
         self._restore_btn.set_value(tr("failed"))
-        gui_app.push_widget(BigDialog(title=tr("unable to restore"), description=tr("try again later.")))
+        gui_app.push_widget(BigDialog(title=tr("unable to restore"), description="try again later."))
 
       elif (restore_status == custom.BackupManagerSP.Status.completed or
             (restore_status == custom.BackupManagerSP.Status.idle and restore_progress == 100.0)):
         self._restore_in_progress = False
         gui_app.push_widget(BigConfirmationDialog(
-          title=tr("slide to restart"), icon=gui_app.texture("icons_mici/settings/device/reboot.png", 64, 64),
+          title="slide to restart", icon=gui_app.texture("icons_mici/settings/device/reboot.png", 64, 64),
           confirm_callback=lambda: gui_app.request_close()))
 
     else:
