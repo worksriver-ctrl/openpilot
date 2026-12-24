@@ -15,6 +15,7 @@ from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool 
 from openpilot.sunnypilot.falconpilot.speed_policy import (PARAM_RESIDENTIAL_30, PARAM_SPEED_LIMIT_LINK, PARAM_TURN_SLOWDOWN,
                                                              PARAM_TURN_SPEED_KPH, TURN_SPEED_DEFAULT_KPH, SpeedLimitLink,
                                                              TurnSlowdown, clamp_turn_speed_kph, residential_cap_ms)
+from openpilot.sunnypilot.falconpilot.hill_hold import HillHold
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
@@ -52,6 +53,7 @@ class LongitudinalPlannerSP:
     self._turn_slowdown_enabled = True
     self._turn_speed_kph = TURN_SPEED_DEFAULT_KPH
     self._turn_slowdown = TurnSlowdown()
+    self._hill_hold = HillHold()
 
   def _refresh_falcon_caps(self) -> None:
     now = time.monotonic()
@@ -140,9 +142,19 @@ class LongitudinalPlannerSP:
       )
       if turn_cap is not None:
         self.output_v_target = min(self.output_v_target, turn_cap)
+      # FalconPilot item 9: hill rollback prevention, downward only.
+      # Brake-hold actuation is not wired (needs device verification).
+      hill = self._hill_hold.update(
+        v_ego_ms=CS.vEgo, a_ego_ms2=CS.aEgo,
+        long_enabled=long_enabled,
+        gas_pressed=CS.gasPressed, brake_pressed=CS.brakePressed)
+      if hill["v_cap_ms"] is not None:
+        self.output_v_target = min(self.output_v_target, hill["v_cap_ms"])
+        self.output_a_target = min(self.output_a_target, 0.0)
     else:
       self._speed_limit_link.reset()
       self._turn_slowdown.reset()
+      self._hill_hold.reset()
     return self.output_v_target, self.output_a_target
 
   def update(self, sm: messaging.SubMaster) -> None:
