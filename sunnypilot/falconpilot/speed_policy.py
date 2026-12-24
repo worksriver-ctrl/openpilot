@@ -1,4 +1,17 @@
-"""FalconPilot items 5-6: residential 30 km/h cap + speed-limit link.
+"""FalconPilot items 5-7: residential 30 cap, speed-limit link, turn slowdown.
+
+Item 7 (slow down before a right/left turn): steering through an
+intersection or T-junction is the driver's job; this only lowers the
+longitudinal target to a driver-chosen speed of at most 20 km/h
+(``FalconTurnSpeedKph``, clamped 5-20, default 15) while exactly one
+turn signal is on.  Both signals (hazards) do nothing.  To avoid
+braking for a highway lane change, it only engages at or below
+60 km/h; an urban lane change below that speed will also slow down,
+which the driver can cancel by switching the signal off or overriding.
+The cap ramps down gently from current speed (no target jump) and
+ramps back up gently after the signal goes off.  It never raises the
+target above what the rest of the planner already chose.
+
 
 Item 5 (life/residential roads, 30 km/h): when the map reports a current
 or approaching limit of 30 km/h or less, cap the longitudinal target at
@@ -65,6 +78,27 @@ MAX_DT_S = 0.2
 
 PARAM_RESIDENTIAL_30 = "FalconResidential30Enabled"
 PARAM_SPEED_LIMIT_LINK = "FalconSpeedLimitLinkEnabled"
+PARAM_TURN_SLOWDOWN = "FalconTurnSlowdownEnabled"
+PARAM_TURN_SPEED_KPH = "FalconTurnSpeedKph"
+
+# Item 7 turn slowdown.
+TURN_SPEED_MIN_KPH = 5
+TURN_SPEED_MAX_KPH = 20
+TURN_SPEED_DEFAULT_KPH = 15
+# Engage only at general-road speeds, never for a highway lane change.
+TURN_ENGAGE_MAX_KPH = 60.0
+# Target-cap ramp rates: firm but not abrupt down, gentle back up.
+TURN_DECEL_MS2 = 1.2
+TURN_RESUME_ACCEL_MS2 = 0.5
+
+
+def clamp_turn_speed_kph(value) -> int:
+  """Driver-chosen turn speed, always within 5-20 km/h."""
+  try:
+    speed = int(float(value))
+  except (TypeError, ValueError):
+    return TURN_SPEED_DEFAULT_KPH
+  return max(TURN_SPEED_MIN_KPH, min(TURN_SPEED_MAX_KPH, speed))
 
 
 def _plausible_limit_ms(value) -> float | None:
@@ -238,3 +272,61 @@ class SpeedLimitLink:
     if self._ramp_ms < desired - 0.1 or v_ego < self._ramp_ms - 0.5:
       accel_cap = GENTLE_ACCEL_CAP_MS2
     return min(self._ramp_ms, other_cap), accel_cap
+
+
+class TurnSlowdown:
+  """Item 7: cap the target at the chosen turn speed while signalling.
+
+  Call ``update`` once per planner cycle with the planner's current
+  (pre-cap) target.  Returns a cap in m/s, or None when inactive.
+  The caller applies ``min(v_target, cap)``; lower targets from a lead
+  car, curve control, etc. therefore always win.
+  """
+
+  def __init__(self):
+    self.reset()
+
+  def reset(self) -> None:
+    self.active = False
+    self._cap_ms = None
+    self._prev_now = None
+
+  def update(self, *, left_blinker: bool, right_blinker: bool,
+             v_ego_ms: float, v_target_ms: float,
+             long_enabled: bool, long_override: bool, enabled: bool,
+             turn_speed_kph=TURN_SPEED_DEFAULT_KPH,
+             now: float) -> float | None:
+    v_ego = _finite(v_ego_ms)
+    if not enabled or not long_enabled or long_override or v_ego is None or v_ego < 0:
+      self.reset()
+      return None
+
+    now = _finite(now, 0.0)
+    dt = 0.0 if self._prev_now is None else min(max(now - self._prev_now, 0.0), MAX_DT_S)
+    self._prev_now = now
+
+    turn_ms = clamp_turn_speed_kph(turn_speed_kph) * KPH_TO_MS
+    signalling = bool(left_blinker) != bool(right_blinker)  # hazards: no
+
+    if not self.active:
+      if not signalling or v_ego > TURN_ENGAGE_MAX_KPH * KPH_TO_MS:
+        return None
+      self.active = True
+      # Start at current speed so engaging never jumps the target.
+      self._cap_ms = max(v_ego, turn_ms)
+      return self._cap_ms
+
+    if signalling:
+      if self._cap_ms > turn_ms:
+        self._cap_ms = max(turn_ms, self._cap_ms - TURN_DECEL_MS2 * dt)
+      elif self._cap_ms < turn_ms:
+        self._cap_ms = min(turn_ms, self._cap_ms + TURN_RESUME_ACCEL_MS2 * dt)
+      return self._cap_ms
+
+    # Signal off: release gently instead of jumping back to cruise.
+    self._cap_ms += TURN_RESUME_ACCEL_MS2 * dt
+    v_target = _finite(v_target_ms, math.inf)
+    if self._cap_ms >= v_target or self._cap_ms >= TURN_ENGAGE_MAX_KPH * KPH_TO_MS:
+      self.reset()
+      return None
+    return self._cap_ms

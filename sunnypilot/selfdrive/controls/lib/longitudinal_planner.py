@@ -11,8 +11,10 @@ from cereal import messaging, custom
 from opendbc.car import structs
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
-from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool as falcon_get_bool
-from openpilot.sunnypilot.falconpilot.speed_policy import PARAM_RESIDENTIAL_30, PARAM_SPEED_LIMIT_LINK, SpeedLimitLink, residential_cap_ms
+from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool as falcon_get_bool, get_int as falcon_get_int
+from openpilot.sunnypilot.falconpilot.speed_policy import (PARAM_RESIDENTIAL_30, PARAM_SPEED_LIMIT_LINK, PARAM_TURN_SLOWDOWN,
+                                                             PARAM_TURN_SPEED_KPH, TURN_SPEED_DEFAULT_KPH, SpeedLimitLink,
+                                                             TurnSlowdown, clamp_turn_speed_kph, residential_cap_ms)
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
@@ -47,6 +49,9 @@ class LongitudinalPlannerSP:
     self._residential_30_enabled = True
     self._speed_limit_link_enabled = True
     self._speed_limit_link = SpeedLimitLink()
+    self._turn_slowdown_enabled = True
+    self._turn_speed_kph = TURN_SPEED_DEFAULT_KPH
+    self._turn_slowdown = TurnSlowdown()
 
   def _refresh_falcon_caps(self) -> None:
     now = time.monotonic()
@@ -57,6 +62,9 @@ class LongitudinalPlannerSP:
     # prebuilt params_pyx builds that do not know the keys yet.
     self._residential_30_enabled = falcon_get_bool(self._falcon_params, PARAM_RESIDENTIAL_30, default=True)
     self._speed_limit_link_enabled = falcon_get_bool(self._falcon_params, PARAM_SPEED_LIMIT_LINK, default=True)
+    self._turn_slowdown_enabled = falcon_get_bool(self._falcon_params, PARAM_TURN_SLOWDOWN, default=True)
+    self._turn_speed_kph = clamp_turn_speed_kph(
+      falcon_get_int(self._falcon_params, PARAM_TURN_SPEED_KPH, default=TURN_SPEED_DEFAULT_KPH))
 
   def is_e2e(self, sm: messaging.SubMaster) -> bool:
     experimental_mode = sm['selfdriveState'].experimentalMode
@@ -120,8 +128,21 @@ class LongitudinalPlannerSP:
       )
       if accel_cap is not None:
         self.output_a_target = min(self.output_a_target, accel_cap)
+      # FalconPilot item 7: while signalling a turn, slow to the
+      # driver-chosen speed (<=20 km/h). Steering stays with the driver.
+      turn_cap = self._turn_slowdown.update(
+        left_blinker=CS.leftBlinker, right_blinker=CS.rightBlinker,
+        v_ego_ms=CS.vEgo, v_target_ms=self.output_v_target,
+        long_enabled=long_enabled, long_override=long_override,
+        enabled=self._turn_slowdown_enabled,
+        turn_speed_kph=self._turn_speed_kph,
+        now=time.monotonic(),
+      )
+      if turn_cap is not None:
+        self.output_v_target = min(self.output_v_target, turn_cap)
     else:
       self._speed_limit_link.reset()
+      self._turn_slowdown.reset()
     return self.output_v_target, self.output_a_target
 
   def update(self, sm: messaging.SubMaster) -> None:

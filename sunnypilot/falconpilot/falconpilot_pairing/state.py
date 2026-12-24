@@ -133,3 +133,16 @@ def get_bool(params, key: str, default: bool = False) -> bool:
     if fallback == "0":
       return False
     return default is True
+
+
+def get_int(params, key: str, default: int = 0) -> int:
+  """Int Param with fallback-file support for prebuilt params_pyx."""
+  try:
+    value = params.get(key, return_default=True)
+    return int(value)
+  except Exception:
+    fallback = _read_fallback(params, key)
+    try:
+      return int(fallback)
+    except (TypeError, ValueError):
+      return default

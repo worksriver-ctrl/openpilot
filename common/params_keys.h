@@ -221,6 +221,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // FalconPilot items 5-6: residential 30 km/h cap / speed-limit link (lower-only)
     {"FalconResidential30Enabled", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"FalconSpeedLimitLinkEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    // FalconPilot item 7: slow to chosen speed (5-20 km/h) while signalling a turn
+    {"FalconTurnSlowdownEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"FalconTurnSpeedKph", {PERSISTENT | BACKUP, INT, "15"}},
 
     // Backup Manager params
     {"BackupManager_CreateBackup", {PERSISTENT, BOOL}},
