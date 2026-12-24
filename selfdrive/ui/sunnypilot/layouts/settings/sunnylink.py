@@ -14,6 +14,9 @@ from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp
 from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp
 from openpilot.system.ui.sunnypilot.widgets.sunnylink_pairing_dialog import SunnylinkPairingDialog
+from openpilot.system.ui.sunnypilot.widgets.falconpilot_pairing_dialog import FalconPilotPairingDialog
+from openpilot.common.api.base import BaseApi
+from openpilot.sunnypilot.falconpilot.falconpilot_pairing.wiring import build_controller, make_is_online
 from openpilot.system.ui.widgets import Widget, DialogResult
 from openpilot.system.ui.widgets.button import ButtonStyle, Button
 from openpilot.system.ui.widgets.confirm_dialog import alert_dialog, ConfirmDialog
@@ -180,6 +183,18 @@ class SunnylinkLayout(Widget):
                   tr("(Only for highest tiers, and does NOT bring ANY benefit to you yet. We are just testing data volume.)"),
       param="EnableSunnylinkUploader"
     )
+    # FalconPilot v2: QRリンク（公式ペアリングとは別系統）
+    self._falconpilot_pairing_toggle = toggle_item_sp(
+      title=tr("Enable FalconPilot pairing"),
+      description=tr("Pair this device with the FalconPilot app by QR code."),
+      param="FalconPilotPairingEnabled"
+    )
+    self._falconpilot_pair_btn = button_item_sp(
+      title=tr("FalconPilot Pairing"),
+      button_text=tr("PAIR"),
+      description=tr("Show a one-time QR code to link your phone."),
+      callback=self._handle_falconpilot_pair_btn
+    )
     self._sunnylink_backup_restore_buttons = dual_button_item(
       description="",
       left_text=tr("Backup Settings"),
@@ -204,6 +219,10 @@ class SunnylinkLayout(Widget):
       LineSeparator(),
       self._sunnylink_uploader_toggle,
       LineSeparator(),
+      self._falconpilot_pairing_toggle,
+      LineSeparator(),
+      self._falconpilot_pair_btn,
+      LineSeparator(),
       self._sunnylink_backup_restore_buttons
     ]
     return items
@@ -221,6 +240,18 @@ class SunnylinkLayout(Widget):
     elif not self._sunnylink_pairing_dialog:
       self._sunnylink_pairing_dialog = SunnylinkPairingDialog(sponsor_pairing)
       gui_app.push_widget(self._sunnylink_pairing_dialog)
+
+  def _handle_falconpilot_pair_btn(self):
+    # 走行中は開かない。材料が欠ければダイアログ側でQR非表示になる。
+    if ui_state.is_onroad():
+      return
+    controller = build_controller(
+      params=ui_state.params,
+      key_pair=BaseApi.get_key_pair(),
+      is_offroad=lambda: not ui_state.is_onroad(),
+      is_online=make_is_online(ui_state.sm),  # deviceState.networkType != none
+    )
+    gui_app.push_widget(FalconPilotPairingDialog(controller))
 
   def _handle_backup_btn(self):
     backup_dialog = ConfirmDialog(text=tr("Are you sure you want to backup your current sunnypilot settings?"), confirm_text="Backup",
@@ -351,6 +382,12 @@ class SunnylinkLayout(Widget):
     pair_btn_text = tr("Paired") if ui_state.sunnylink_state.is_paired() else tr("Not Paired")
     self._pair_btn.action_item.set_text(pair_btn_text)
     self._pair_btn.action_item.set_enabled(self._sunnylink_enabled)
+
+    falconpilot_enabled = ui_state.params.get_bool("FalconPilotPairingEnabled")
+    self._falconpilot_pairing_toggle.action_item.set_enabled(not ui_state.is_onroad())
+    self._falconpilot_pairing_toggle.action_item.set_state(falconpilot_enabled)
+    self._falconpilot_pair_btn.action_item.set_enabled(
+      falconpilot_enabled and not ui_state.is_onroad())
 
   def _render(self, rect):
     self._scroller.render(rect)
