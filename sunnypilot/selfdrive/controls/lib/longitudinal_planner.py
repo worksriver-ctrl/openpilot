@@ -16,6 +16,7 @@ from openpilot.sunnypilot.falconpilot.speed_policy import (PARAM_RESIDENTIAL_30,
                                                              PARAM_TURN_SPEED_KPH, TURN_SPEED_DEFAULT_KPH, SpeedLimitLink,
                                                              TurnSlowdown, clamp_turn_speed_kph, residential_cap_ms)
 from openpilot.sunnypilot.falconpilot.hill_hold import HillHold
+from openpilot.sunnypilot.falconpilot.traffic_detector import load_detection
 from openpilot.sunnypilot.falconpilot.traffic_light import PARAM_TRAFFIC_LIGHT_STOP, TrafficLightStop
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
@@ -70,7 +71,7 @@ class LongitudinalPlannerSP:
     self._turn_slowdown_enabled = falcon_get_bool(self._falcon_params, PARAM_TURN_SLOWDOWN, default=True)
     self._turn_speed_kph = clamp_turn_speed_kph(
       falcon_get_int(self._falcon_params, PARAM_TURN_SPEED_KPH, default=TURN_SPEED_DEFAULT_KPH))
-    # Default OFF: no verified traffic-light/stop-line detector yet.
+    # Default OFF: detector exists but is unverified on device.
     self._traffic_light_stop_enabled = falcon_get_bool(
       self._falcon_params, PARAM_TRAFFIC_LIGHT_STOP, default=False)
 
@@ -159,12 +160,16 @@ class LongitudinalPlannerSP:
         self.output_a_target = min(self.output_a_target, 0.0)
       # FalconPilot traffic-light stop: stop at the white stop line
       # on camera-confirmed red, never by distance to the light and
-      # never from map alone.  No verified detector exists in this
-      # tree yet, so no detection is fed and this cannot brake; the
-      # wiring is downward-only cap via min() when a detector lands.
+      # never from map alone.  Detection comes from the classical-CV
+      # detector daemon (file IPC, validated + age-checked on load;
+      # stale/invalid data feeds None and cannot brake).  Toggle
+      # defaults OFF until verified on device.
+      det = load_detection() if self._traffic_light_stop_enabled else {}
       tl = self._traffic_light_stop.update(
-        color=None, color_confidence=None,
-        stop_line_distance_m=None, stop_line_confidence=None,
+        color=det.get("color"), color_confidence=det.get("color_confidence"),
+        stop_line_distance_m=det.get("stop_line_distance_m"),
+        stop_line_confidence=det.get("stop_line_confidence"),
+        detection_age_s=det.get("detection_age_s") or 0.0,
         v_ego_ms=CS.vEgo, gas_pressed=CS.gasPressed,
         long_enabled=long_enabled, long_override=long_override,
         enabled=self._traffic_light_stop_enabled,

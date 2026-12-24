@@ -23,10 +23,9 @@ light:
   override, or longitudinal control off releases immediately.
 - Downward only: the output is a speed cap for the planner's min().
 
-There is no verified traffic-light / stop-line detector in this tree
-yet, so the planner wiring currently feeds no detection and this
-never brakes on device.  The toggle defaults OFF until a detector
-exists and is verified on device (DESK only, unverified).
+Detection is fed by traffic_detector.py (classical CV, file IPC
+from traffic_detector_daemon.py).  It is unverified on device, so
+the toggle defaults OFF (DESK only).
 """
 from __future__ import annotations
 

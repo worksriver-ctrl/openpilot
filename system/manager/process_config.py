@@ -144,6 +144,7 @@ procs = [
   PythonProcess("ubloxd", "system.ubloxd.ubloxd", ublox, enabled=TICI),
   PythonProcess("pigeond", "system.ubloxd.pigeond", ublox, enabled=TICI),
   PythonProcess("plannerd", "selfdrive.controls.plannerd", not_long_maneuver),
+  PythonProcess("falcon_traffic_detectord", "sunnypilot.falconpilot.traffic_detector_daemon", only_onroad),
   PythonProcess("maneuversd", "tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("lateral_maneuversd", "tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "selfdrive.controls.radard", only_onroad),
@@ -207,4 +208,3 @@ if os.path.exists("/data/tailscale/tailscaled"):
   procs += [PythonProcess("tailscaled", "sunnypilot.falconpilot.tailscale_daemon", always_run, restart_if_crash=True)]
 
 managed_processes = {p.name: p for p in procs}
-
