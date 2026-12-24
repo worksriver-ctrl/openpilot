@@ -5,9 +5,14 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
+import time
+
 from cereal import messaging, custom
 from opendbc.car import structs
 from openpilot.common.constants import CV
+from openpilot.common.params import Params
+from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool as falcon_get_bool
+from openpilot.sunnypilot.falconpilot.speed_policy import PARAM_RESIDENTIAL_30, PARAM_SPEED_LIMIT_LINK, apply_speed_caps
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
@@ -35,6 +40,22 @@ class LongitudinalPlannerSP:
 
     self.output_v_target = 0.
     self.output_a_target = 0.
+
+    # FalconPilot items 5-6 toggles, refreshed at most once per second.
+    self._falcon_params = Params()
+    self._falcon_caps_refresh = 0.
+    self._residential_30_enabled = True
+    self._speed_limit_link_enabled = True
+
+  def _refresh_falcon_caps(self) -> None:
+    now = time.monotonic()
+    if now < self._falcon_caps_refresh:
+      return
+    self._falcon_caps_refresh = now + 1.0
+    # Default on (params_keys.h); fallback file can turn them off on
+    # prebuilt params_pyx builds that do not know the keys yet.
+    self._residential_30_enabled = falcon_get_bool(self._falcon_params, PARAM_RESIDENTIAL_30, default=True)
+    self._speed_limit_link_enabled = falcon_get_bool(self._falcon_params, PARAM_SPEED_LIMIT_LINK, default=True)
 
   def is_e2e(self, sm: messaging.SubMaster) -> bool:
     experimental_mode = sm['selfdriveState'].experimentalMode
@@ -71,6 +92,21 @@ class LongitudinalPlannerSP:
 
     self.source = min(targets, key=lambda k: targets[k][0])
     self.output_v_target, self.output_a_target = targets[self.source]
+
+    # FalconPilot items 5-6: residential 30 km/h cap + speed-limit link.
+    # Lower-only: driver set speed and lead/curve targets are never raised.
+    self._refresh_falcon_caps()
+    map_data = sm['liveMapDataSP']
+    self.output_v_target = apply_speed_caps(
+      self.output_v_target, v_ego_ms=v_ego,
+      long_enabled=long_enabled, long_override=long_override,
+      residential_enabled=self._residential_30_enabled,
+      speed_limit_link_enabled=self._speed_limit_link_enabled,
+      resolved_limit_ms=self.resolver.speed_limit if self.resolver.speed_limit_valid else None,
+      map_limit_ms=map_data.speedLimit if map_data.speedLimitValid else None,
+      map_limit_ahead_ms=map_data.speedLimitAhead if map_data.speedLimitAheadValid else None,
+      map_limit_ahead_distance_m=map_data.speedLimitAheadDistance if map_data.speedLimitAheadValid else None,
+    )
     return self.output_v_target, self.output_a_target
 
   def update(self, sm: messaging.SubMaster) -> None:

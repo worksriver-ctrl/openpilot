@@ -115,3 +115,21 @@ def set_string(params, key: str, value: str) -> bool:
     return get_string(params, key) == value
   except Exception:
     return _write_fallback(params, key, value)
+
+
+def get_bool(params, key: str, default: bool = False) -> bool:
+  """Bool Param with fallback-file support for prebuilt params_pyx.
+
+  Registered Param wins.  If the key is unknown to the compiled registry
+  (UnknownKeyName on device), the fallback file decides ("1"/"0"); with
+  no fallback file the caller's default applies.
+  """
+  try:
+    return params.get_bool(key) is True
+  except Exception:
+    fallback = _read_fallback(params, key)
+    if fallback == "1":
+      return True
+    if fallback == "0":
+      return False
+    return default is True

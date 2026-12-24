@@ -218,6 +218,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"FalconPilotPairingEndpoint", {PERSISTENT, STRING}},
     // FalconPilot item 3: curve target offset, -10..0 km/h only (never raises speed)
     {"FalconCurveSpeedOffsetKph", {PERSISTENT | BACKUP, INT, "-5"}},
+    // FalconPilot items 5-6: residential 30 km/h cap / speed-limit link (lower-only)
+    {"FalconResidential30Enabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"FalconSpeedLimitLinkEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
 
     // Backup Manager params
     {"BackupManager_CreateBackup", {PERSISTENT, BOOL}},
