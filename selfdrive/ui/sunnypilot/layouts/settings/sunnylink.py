@@ -17,6 +17,7 @@ from openpilot.system.ui.sunnypilot.widgets.sunnylink_pairing_dialog import Sunn
 from openpilot.system.ui.sunnypilot.widgets.falconpilot_pairing_dialog import FalconPilotPairingDialog
 from openpilot.common.api.base import BaseApi
 from openpilot.sunnypilot.falconpilot.falconpilot_pairing.wiring import build_controller, make_is_online
+from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_pairing_enabled, set_pairing_enabled
 from openpilot.system.ui.widgets import Widget, DialogResult
 from openpilot.system.ui.widgets.button import ButtonStyle, Button
 from openpilot.system.ui.widgets.confirm_dialog import alert_dialog, ConfirmDialog
@@ -184,10 +185,12 @@ class SunnylinkLayout(Widget):
       param="EnableSunnylinkUploader"
     )
     # FalconPilot v2: QRリンク（公式ペアリングとは別系統）
+    # param=指定はプリビルドparams_pyx未登録キーで例外になるため使わない。
     self._falconpilot_pairing_toggle = toggle_item_sp(
       title=tr("Enable FalconPilot pairing"),
       description=tr("Pair this device with the FalconPilot app by QR code."),
-      param="FalconPilotPairingEnabled"
+      initial_state=get_pairing_enabled(ui_state.params),
+      callback=self._falconpilot_pairing_toggle_callback
     )
     self._falconpilot_pair_btn = button_item_sp(
       title=tr("FalconPilot Pairing"),
@@ -241,12 +244,15 @@ class SunnylinkLayout(Widget):
       self._sunnylink_pairing_dialog = SunnylinkPairingDialog(sponsor_pairing)
       gui_app.push_widget(self._sunnylink_pairing_dialog)
 
+  @staticmethod
+  def _falconpilot_pairing_toggle_callback(state: bool):
+    if ui_state.is_onroad():
+      return
+    set_pairing_enabled(ui_state.params, state)
+
   def _handle_falconpilot_pair_btn(self):
     # 走行中は開かない。PAIRはトグルONかつ走行中でないときだけ有効。
-    try:
-      falconpilot_enabled = bool(ui_state.params.get_bool("FalconPilotPairingEnabled"))
-    except Exception:
-      falconpilot_enabled = False
+    falconpilot_enabled = get_pairing_enabled(ui_state.params)
     if ui_state.is_onroad() or not falconpilot_enabled:
       return
     controller = build_controller(
@@ -387,7 +393,7 @@ class SunnylinkLayout(Widget):
     self._pair_btn.action_item.set_text(pair_btn_text)
     self._pair_btn.action_item.set_enabled(self._sunnylink_enabled)
 
-    falconpilot_enabled = ui_state.params.get_bool("FalconPilotPairingEnabled")
+    falconpilot_enabled = get_pairing_enabled(ui_state.params)
     self._falconpilot_pairing_toggle.action_item.set_enabled(not ui_state.is_onroad())
     self._falconpilot_pairing_toggle.action_item.set_state(falconpilot_enabled)
     self._falconpilot_pair_btn.action_item.set_enabled(

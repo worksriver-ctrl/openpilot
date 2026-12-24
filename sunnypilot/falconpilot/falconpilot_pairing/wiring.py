@@ -17,6 +17,7 @@ from typing import Callable, Dict, Optional, Tuple
 
 from .controller import PairingController
 from .registrar import PairingRegistrar
+from .state import get_pairing_enabled, get_string, set_string
 
 PARAM_ENDPOINT = "FalconPilotPairingEndpoint"
 _ALLOWED_ALGS = ("RS256", "ES256")
@@ -72,15 +73,18 @@ def public_key_spki_der(public_pem: object, loader=None) -> Optional[bytes]:
 
 def read_params(params) -> Dict[str, object]:
     """Params 相当から必要キーだけ読む。例外・型異常は欠落扱い。"""
-    out: Dict[str, object] = {}
-    for key, getter in (("FalconPilotPairingEnabled", "get_bool"),
-                        ("SunnylinkDongleId", "get"),
-                        ("FalconPilotPairedFingerprint", "get"),
-                        (PARAM_ENDPOINT, "get")):
-        try:
-            out[key] = getattr(params, getter)(key)
-        except Exception:
-            out[key] = None
+    # FalconPilotキーはプリビルドparams_pyx未登録のためstate経由
+    # （登録済みParam優先、未登録時はフォールバックファイル）。
+    out: Dict[str, object] = {
+        "FalconPilotPairingEnabled": get_pairing_enabled(params),
+        "FalconPilotPairedFingerprint":
+            get_string(params, "FalconPilotPairedFingerprint"),
+        PARAM_ENDPOINT: get_string(params, PARAM_ENDPOINT),
+    }
+    try:
+        out["SunnylinkDongleId"] = params.get("SunnylinkDongleId")
+    except Exception:
+        out["SunnylinkDongleId"] = None
     return out
 
 
@@ -134,8 +138,4 @@ def save_paired_fingerprint(params, fingerprint: object) -> bool:
         return False
     if len(fingerprint) > 128 or any(c.isspace() for c in fingerprint):
         return False
-    try:
-        params.put("FalconPilotPairedFingerprint", fingerprint, block=True)
-    except Exception:
-        return False
-    return True
+    return set_string(params, "FalconPilotPairedFingerprint", fingerprint)

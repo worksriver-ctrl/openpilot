@@ -21,6 +21,7 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.system.version import sunnylink_consent_version, sunnylink_consent_declined
+from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_pairing_enabled, set_pairing_enabled
 
 class SunnylinkInfo(Widget):
   def __init__(self):
@@ -104,10 +105,9 @@ class SunnylinkLayoutMici(NavScroller):
     self._sunnylink_uploader_toggle.set_visible(self._sunnylink_enabled)
     self.handle_backup_restore_progress()
 
-    try:
-      falconpilot_enabled = bool(ui_state.params.get_bool("FalconPilotPairingEnabled"))
-    except Exception:
-      falconpilot_enabled = False
+    # プリビルドparams_pyxにFalconPilotキーが未登録のためstate経由で読む
+    # （Param直接読みはUnknownKeyNameで常にFalseになりトグルが戻っていた）。
+    falconpilot_enabled = get_pairing_enabled(ui_state.params)
     self._falconpilot_pairing_toggle.set_checked(falconpilot_enabled)
     self._falconpilot_pairing_toggle.set_enabled(not ui_state.is_onroad())
     self._falconpilot_pair_btn.set_enabled(falconpilot_enabled and not ui_state.is_onroad())
@@ -170,20 +170,14 @@ class SunnylinkLayoutMici(NavScroller):
     # 走行中はトグル自体を無効化済みだが、コールバック側でも受け付けない。
     if ui_state.is_onroad():
       return
-    try:
-      ui_state.params.put_bool("FalconPilotPairingEnabled", state)
-    except Exception:
-      pass
+    set_pairing_enabled(ui_state.params, state)
     ui_state.update_params()
 
   def _handle_falconpilot_pair_btn(self):
     # 走行中は開かない。公式QRではなくFalconPilot用QRだけを出す。
     # import失敗時も公式QRへ落とさず、エラー表示で止める（fail-closed）。
     # PAIRはトグルONかつ走行中でないときだけ有効（ボタン無効化に加えた二重確認）。
-    try:
-      falconpilot_enabled = bool(ui_state.params.get_bool("FalconPilotPairingEnabled"))
-    except Exception:
-      falconpilot_enabled = False
+    falconpilot_enabled = get_pairing_enabled(ui_state.params)
     if ui_state.is_onroad() or not falconpilot_enabled:
       return
     try:
