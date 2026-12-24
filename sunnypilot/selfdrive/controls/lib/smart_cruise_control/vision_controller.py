@@ -12,8 +12,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
-from openpilot.sunnypilot.falconpilot.config import get_curve_profile
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V, apply_curve_offset, clamp_curve_offset_kph
 
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
 
@@ -62,32 +61,28 @@ class SmartCruiseControlVision:
     self.is_active = False
     self.enabled = self.params.get_bool("SmartCruiseControlVision")
     self.v_cruise_setpoint = 0.
+    self.curve_offset_kph = 0
 
     self.state = VisionState.disabled
     self.current_lat_acc = 0.
     self.max_pred_lat_acc = 0.
-
-    self._curve_profile = get_curve_profile()
-    self.entering_pred_lat_acc_th = self._curve_profile.entering_pred_lat_acc_th
-    self.abort_entering_pred_lat_acc_th = self._curve_profile.abort_entering_pred_lat_acc_th
-    self.a_lat_reg_max = self._curve_profile.a_lat_reg_max
 
   def get_a_target_from_control(self) -> float:
     return self.a_target
 
   def get_v_target_from_control(self) -> float:
     if self.is_active:
-      return max(self.v_target, MIN_V) + self.a_target * _NO_OVERSHOOT_TIME_HORIZON
+      return apply_curve_offset(max(self.v_target, MIN_V), self.curve_offset_kph) + self.a_target * _NO_OVERSHOOT_TIME_HORIZON
 
     return V_CRUISE_UNSET
 
   def _update_params(self) -> None:
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlVision")
-      self._curve_profile = get_curve_profile()
-      self.entering_pred_lat_acc_th = self._curve_profile.entering_pred_lat_acc_th
-      self.abort_entering_pred_lat_acc_th = self._curve_profile.abort_entering_pred_lat_acc_th
-      self.a_lat_reg_max = self._curve_profile.a_lat_reg_max
+      try:
+        self.curve_offset_kph = clamp_curve_offset_kph(self.params.get("FalconCurveSpeedOffsetKph", return_default=True))
+      except Exception:
+        self.curve_offset_kph = 0
 
   def _update_calculations(self, sm: messaging.SubMaster) -> None:
     if not self.long_enabled:
@@ -107,7 +102,7 @@ class SmartCruiseControlVision:
       max_curve = self.max_pred_lat_acc / (v_ego**2)
 
       # Get the target velocity for the maximum curve
-      self.v_target = (self.a_lat_reg_max / max_curve) ** 0.5
+      self.v_target = (_A_LAT_REG_MAX / max_curve) ** 0.5
 
   def _update_state_machine(self) -> tuple[bool, bool]:
     # ENABLED, ENTERING, TURNING, LEAVING, OVERRIDING
@@ -125,7 +120,7 @@ class SmartCruiseControlVision:
           if self.v_ego <= MIN_V:
             pass
           # If significant lateral acceleration is predicted ahead, then move to Entering turn state.
-          elif self.max_pred_lat_acc >= self.entering_pred_lat_acc_th:
+          elif self.max_pred_lat_acc >= _ENTERING_PRED_LAT_ACC_TH:
             self.state = VisionState.entering
 
         # OVERRIDING
@@ -139,7 +134,7 @@ class SmartCruiseControlVision:
           if self.current_lat_acc >= _TURNING_LAT_ACC_TH:
             self.state = VisionState.turning
           # Abort if the predicted lateral acceleration drops
-          elif self.max_pred_lat_acc < self.abort_entering_pred_lat_acc_th:
+          elif self.max_pred_lat_acc < _ABORT_ENTERING_PRED_LAT_ACC_TH:
             self.state = VisionState.enabled
 
         # TURNING

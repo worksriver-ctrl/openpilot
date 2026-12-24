@@ -7,9 +7,8 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
-from openpilot.sunnypilot.falconpilot.config import get_curve_profile
 from openpilot.sunnypilot.navd.helpers import coordinate_from_param, Coordinate
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V, apply_curve_offset, clamp_curve_offset_kph
 
 MapState = VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.MapState
 
@@ -81,6 +80,7 @@ class SmartCruiseControlMap:
     self.is_active = False
     self.state = MapState.disabled
     self.v_cruise = 0
+    self.curve_offset_kph = 0
     self.target_lat = 0.0
     self.target_lon = 0.0
     self.frame = -1
@@ -88,13 +88,9 @@ class SmartCruiseControlMap:
     self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
     self.target_velocities = velocities_from_param("MapTargetVelocities", self.mem_params) or []
 
-    self._curve_profile = get_curve_profile()
-    self.target_jerk = self._curve_profile.target_jerk
-    self.target_offset = self._curve_profile.target_offset
-
   def get_v_target_from_control(self) -> float:
     if self.is_active:
-      return max(self.v_target, MIN_V)
+      return apply_curve_offset(max(self.v_target, MIN_V), self.curve_offset_kph)
 
     return V_CRUISE_UNSET
 
@@ -104,9 +100,10 @@ class SmartCruiseControlMap:
   def update_params(self):
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlMap")
-      self._curve_profile = get_curve_profile()
-      self.target_jerk = self._curve_profile.target_jerk
-      self.target_offset = self._curve_profile.target_offset
+      try:
+        self.curve_offset_kph = clamp_curve_offset_kph(self.params.get("FalconCurveSpeedOffsetKph", return_default=True))
+      except Exception:
+        self.curve_offset_kph = 0
 
   def update_calculations(self) -> None:
     self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
@@ -150,13 +147,13 @@ class SmartCruiseControlMap:
       d = forward_distances[i]
 
       a_diff = (self.a_ego - TARGET_ACCEL)
-      accel_t = abs(a_diff / self.target_jerk)
-      min_accel_v = calculate_velocity(accel_t, self.target_jerk, self.a_ego, self.v_ego)
+      accel_t = abs(a_diff / TARGET_JERK)
+      min_accel_v = calculate_velocity(accel_t, TARGET_JERK, self.a_ego, self.v_ego)
 
       max_d = 0
       if tv > min_accel_v:
         # calculate time needed based on target jerk
-        a = 0.5 * self.target_jerk
+        a = 0.5 * TARGET_JERK
         b = self.a_ego
         c = self.v_ego - tv
         t_a = -1 * ((b**2 - 4 * a * c) ** 0.5 + b) / 2 * a
@@ -168,16 +165,16 @@ class SmartCruiseControlMap:
         if isinstance(t, complex):
           continue
 
-        max_d = max_d + calculate_distance(t, self.target_jerk, self.a_ego, self.v_ego)
+        max_d = max_d + calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
       else:
         t = accel_t
-        max_d = calculate_distance(t, self.target_jerk, self.a_ego, self.v_ego)
+        max_d = calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
 
         # calculate additional time needed based on target accel
         t = abs((min_accel_v - tv) / TARGET_ACCEL)
         max_d += calculate_distance(t, 0, TARGET_ACCEL, min_accel_v)
 
-      if d < max_d + tv * self.target_offset:
+      if d < max_d + tv * TARGET_OFFSET:
         valid_velocities.append((float(tv), tlat, tlon))
 
     # Find the smallest velocity we need to adjust for
