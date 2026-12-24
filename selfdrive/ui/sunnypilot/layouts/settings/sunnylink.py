@@ -242,8 +242,12 @@ class SunnylinkLayout(Widget):
       gui_app.push_widget(self._sunnylink_pairing_dialog)
 
   def _handle_falconpilot_pair_btn(self):
-    # 走行中は開かない。材料が欠ければダイアログ側でQR非表示になる。
-    if ui_state.is_onroad():
+    # 走行中は開かない。PAIRはトグルONかつ走行中でないときだけ有効。
+    try:
+      falconpilot_enabled = bool(ui_state.params.get_bool("FalconPilotPairingEnabled"))
+    except Exception:
+      falconpilot_enabled = False
+    if ui_state.is_onroad() or not falconpilot_enabled:
       return
     controller = build_controller(
       params=ui_state.params,

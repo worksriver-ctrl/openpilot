@@ -866,3 +866,27 @@ msgstr "✓ 登録済み"
 msgid "🔥 Firehose Mode 🔥"
 msgstr "🔥 Firehoseモード 🔥"
 
+#: FalconPilot v2 (mici / settings sunnylink)
+msgid "falconpilot pairing"
+msgstr "FalconPilotペアリング"
+
+msgid "falconpilot pair"
+msgstr "FalconPilotペアリング開始"
+
+msgid "could not start pairing"
+msgstr "ペアリングを開始できませんでした"
+
+msgid "Enable FalconPilot pairing"
+msgstr "FalconPilotペアリングを有効にする"
+
+msgid "Pair this device with the FalconPilot app by QR code."
+msgstr "QRコードでこのデバイスとFalconPilotアプリをペアリングします。"
+
+msgid "FalconPilot Pairing"
+msgstr "FalconPilotペアリング"
+
+msgid "PAIR"
+msgstr "ペアリング"
+
+msgid "Show a one-time QR code to link your phone."
+msgstr "スマホとリンクする一回限りのQRコードを表示します。"

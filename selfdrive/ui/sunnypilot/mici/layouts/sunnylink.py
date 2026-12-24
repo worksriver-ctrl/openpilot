@@ -167,6 +167,9 @@ class SunnylinkLayoutMici(NavScroller):
 
   @staticmethod
   def _falconpilot_pairing_toggle_callback(state: bool):
+    # 走行中はトグル自体を無効化済みだが、コールバック側でも受け付けない。
+    if ui_state.is_onroad():
+      return
     try:
       ui_state.params.put_bool("FalconPilotPairingEnabled", state)
     except Exception:
@@ -176,7 +179,12 @@ class SunnylinkLayoutMici(NavScroller):
   def _handle_falconpilot_pair_btn(self):
     # 走行中は開かない。公式QRではなくFalconPilot用QRだけを出す。
     # import失敗時も公式QRへ落とさず、エラー表示で止める（fail-closed）。
-    if ui_state.is_onroad():
+    # PAIRはトグルONかつ走行中でないときだけ有効（ボタン無効化に加えた二重確認）。
+    try:
+      falconpilot_enabled = bool(ui_state.params.get_bool("FalconPilotPairingEnabled"))
+    except Exception:
+      falconpilot_enabled = False
+    if ui_state.is_onroad() or not falconpilot_enabled:
       return
     try:
       from openpilot.common.api.base import BaseApi
