@@ -1,0 +1,142 @@
+"""FalconPilot 設定同期デーモン: アプリ設定を本体へ反映し読み戻す。
+
+許可キーだけ・型/範囲検証・異常時は適用しない（fail-closed）。
+サーバー desired をポーリングし、Param/フォールバックへ書いて
+読み戻した値を readback として返す。秘密鍵はプロセス内のみ。
+"""
+from __future__ import annotations
+import json, time, urllib.error, urllib.request
+
+AUD_SETTINGS = "falcon-pilot-settings"
+BASE = "https://us-central1-falcon-pilot-926e7.cloudfunctions.net"
+POLL_S = 5.0
+
+# key -> (kind, min, max, param名)  param名 None は FalconApp_<key>
+ALLOWED = {
+  "curveSpeedOffsetKph": ("int", -10, 0, "FalconCurveSpeedOffsetKph"),
+  "residentialSpeedKph": ("int", 20, 40, "FalconResidentialSpeedKph"),
+  "speedLimitLink": ("bool", None, None, "FalconSpeedLimitLinkEnabled"),
+  "turnSpeedKph": ("int", 5, 20, "FalconTurnSpeedKph"),
+  "sccVision": ("bool", None, None, "SmartCruiseControlVision"),
+  "sccMap": ("bool", None, None, "SmartCruiseControlMap"),
+  "laneKeep": ("bool", None, None, None),
+  "laneChangeAssist": ("bool", None, None, None),
+  "laneChangeSpeed": ("int", 0, 10, None),
+  "laneCenterOffset": ("int", -5, 5, None),
+  "steeringWarning": ("bool", None, None, None),
+  "experimentalMode": ("bool", None, None, "ExperimentalMode"),
+  "trafficLightStop": ("bool", None, None, "FalconTrafficLightStopEnabled"),
+  "trafficLightSound": ("bool", None, None, None),
+  "stopSign": ("bool", None, None, None),
+  "narrowRoadWarning": ("bool", None, None, None),
+  "hazardDetection": ("bool", None, None, None),
+  "hillHold": ("bool", None, None, None),
+  "japaneseUi": ("bool", None, None, None),
+  "noVideoUpload": ("bool", None, None, "OnroadUploads"),  # 反転: True=上げない
+  "logOnlyPhone": ("bool", None, None, None),
+  "deviceLink": ("bool", None, None, "FalconPilotPairingEnabled"),
+  "tailscale": ("bool", None, None, None),
+  "greenLightNotice": ("bool", None, None, None),
+}
+INVERTED = {"noVideoUpload"}
+
+def validate(values):
+  if not isinstance(values, dict) or not values or len(values) > len(ALLOWED):
+    return None
+  out = {}
+  for k, v in values.items():
+    spec = ALLOWED.get(k)
+    if spec is None:
+      return None
+    if spec[0] == "bool":
+      if not isinstance(v, bool):
+        return None
+    elif not isinstance(v, int) or isinstance(v, bool) or v < spec[1] or v > spec[2]:
+      return None
+    out[k] = v
+  return out
+
+def param_name(key):
+  return ALLOWED[key][3] or f"FalconApp_{key}"
+
+def apply_settings(params, values):
+  """書いて読み戻す。1件でも不一致なら全体を不一致として返す。"""
+  from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import (
+    get_bool, get_int, _write_fallback)
+  values = validate(values)
+  if values is None:
+    return None
+  readback = {}
+  for key, v in values.items():
+    name = param_name(key)
+    stored = (not v) if key in INVERTED else v
+    ok = False
+    try:
+      if isinstance(stored, bool):
+        params.put_bool(name, stored, block=True)
+        ok = get_bool(params, name, default=not stored) is stored
+      else:
+        params.put(name, str(stored), block=True)
+        ok = get_int(params, name, default=stored + 999) == stored
+    except Exception:
+      ok = False
+    if not ok:
+      # プリビルド params_pyx 未登録キー: フォールバックファイルへ
+      text = ("1" if stored else "0") if isinstance(stored, bool) else str(stored)
+      ok = _write_fallback(params, name, text)
+    if not ok:
+      return None
+    readback[key] = v
+  return readback
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+  def redirect_request(self, *a):
+    return None
+
+def _post(path, body, token):
+  req = urllib.request.Request(BASE + path, data=json.dumps(body).encode(),
+    headers={"Content-Type": "application/json",
+             "Authorization": f"Bearer {token}"}, method="POST")
+  opener = urllib.request.build_opener(_NoRedirect)
+  try:
+    with opener.open(req, timeout=10) as r:
+      return r.status, json.loads(r.read(65536) or b"{}")
+  except urllib.error.HTTPError as e:
+    return e.code, {}
+
+def main():
+  from openpilot.common.params import Params
+  from openpilot.common.api.base import BaseApi
+  from openpilot.sunnypilot.falconpilot.falconpilot_pairing.wiring import make_signer
+  params = Params()
+  last_revision = -1
+  while True:
+    try:
+      device_id = params.get("SunnylinkDongleId")
+      alg, private_pem, _ = BaseApi.get_key_pair()
+      signer = make_signer(alg, private_pem)
+      if not device_id or signer is None:
+        time.sleep(POLL_S); continue
+      now = int(time.time())
+      claims = {"iss": f"falconpilot-device:{device_id}", "sub": device_id,
+                "aud": AUD_SETTINGS, "iat": now, "exp": now + 120}
+      status, data = _post("/deviceSettingsPoll", {"deviceId": device_id}, signer(claims))
+      if status == 200 and data.get("ok") is True:
+        revision = data.get("revision")
+        desired = data.get("desired") or {}
+        if isinstance(revision, int) and revision != last_revision and desired:
+          readback = apply_settings(params, desired)
+          if readback is not None and readback == validate(desired):
+            now = int(time.time())
+            claims = {**claims, "iat": now, "exp": now + 120}
+            s2, _ = _post("/deviceSettingsReadback",
+              {"deviceId": device_id, "revision": revision, "readback": readback},
+              signer(claims))
+            if s2 == 200:
+              last_revision = revision
+    except Exception:
+      pass  # 異常時は止める（適用しない・再試行のみ）
+    time.sleep(POLL_S)
+
+if __name__ == "__main__":
+  main()

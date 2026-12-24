@@ -101,7 +101,8 @@ class SmartCruiseControlMap:
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlMap")
       try:
-        self.curve_offset_kph = clamp_curve_offset_kph(self.params.get("FalconCurveSpeedOffsetKph", return_default=True))
+        from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_int as _falcon_get_int
+      self.curve_offset_kph = clamp_curve_offset_kph(_falcon_get_int(self.params, "FalconCurveSpeedOffsetKph", default=-5))
       except Exception:
         self.curve_offset_kph = 0
 

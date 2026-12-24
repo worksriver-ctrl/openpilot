@@ -12,7 +12,7 @@ from opendbc.car import structs
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool as falcon_get_bool, get_int as falcon_get_int
-from openpilot.sunnypilot.falconpilot.speed_policy import (PARAM_RESIDENTIAL_30, PARAM_SPEED_LIMIT_LINK, PARAM_TURN_SLOWDOWN,
+from openpilot.sunnypilot.falconpilot.speed_policy import (PARAM_RESIDENTIAL_30, PARAM_RESIDENTIAL_SPEED_KPH, PARAM_SPEED_LIMIT_LINK, PARAM_TURN_SLOWDOWN,
                                                              PARAM_TURN_SPEED_KPH, TURN_SPEED_DEFAULT_KPH, SpeedLimitLink,
                                                              TurnSlowdown, clamp_turn_speed_kph, residential_cap_ms)
 from openpilot.sunnypilot.falconpilot.hill_hold import HillHold
@@ -50,6 +50,7 @@ class LongitudinalPlannerSP:
     self._falcon_params = Params()
     self._falcon_caps_refresh = 0.
     self._residential_30_enabled = True
+    self._residential_speed_kph = 30
     self._speed_limit_link_enabled = True
     self._speed_limit_link = SpeedLimitLink()
     self._turn_slowdown_enabled = True
@@ -67,6 +68,7 @@ class LongitudinalPlannerSP:
     # Default on (params_keys.h); fallback file can turn them off on
     # prebuilt params_pyx builds that do not know the keys yet.
     self._residential_30_enabled = falcon_get_bool(self._falcon_params, PARAM_RESIDENTIAL_30, default=True)
+    self._residential_speed_kph = max(20, min(40, falcon_get_int(self._falcon_params, PARAM_RESIDENTIAL_SPEED_KPH, default=30)))
     self._speed_limit_link_enabled = falcon_get_bool(self._falcon_params, PARAM_SPEED_LIMIT_LINK, default=True)
     self._turn_slowdown_enabled = falcon_get_bool(self._falcon_params, PARAM_TURN_SLOWDOWN, default=True)
     self._turn_speed_kph = clamp_turn_speed_kph(
@@ -118,7 +120,7 @@ class LongitudinalPlannerSP:
     self._refresh_falcon_caps()
     if long_enabled and not long_override:
       map_data = sm['liveMapDataSP']
-      res_cap = residential_cap_ms(
+      res_cap = residential_cap_ms(cap_kph=self._residential_speed_kph,
         v_ego_ms=CS.vEgo,
         map_limit_ms=map_data.speedLimit if map_data.speedLimitValid else None,
         map_limit_ahead_ms=map_data.speedLimitAhead if map_data.speedLimitAheadValid else None,

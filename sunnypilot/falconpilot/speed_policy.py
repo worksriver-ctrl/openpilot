@@ -80,6 +80,7 @@ PARAM_RESIDENTIAL_30 = "FalconResidential30Enabled"
 PARAM_SPEED_LIMIT_LINK = "FalconSpeedLimitLinkEnabled"
 PARAM_TURN_SLOWDOWN = "FalconTurnSlowdownEnabled"
 PARAM_TURN_SPEED_KPH = "FalconTurnSpeedKph"
+PARAM_RESIDENTIAL_SPEED_KPH = "FalconResidentialSpeedKph"
 
 # Item 7 turn slowdown.
 TURN_SPEED_MIN_KPH = 5
@@ -130,11 +131,16 @@ def approach_distance_m(v_ego_ms: float, target_ms: float) -> float:
   return (v_ego ** 2 - target_ms ** 2) / (2.0 * APPROACH_DECEL_MS2) + APPROACH_MARGIN_M
 
 
-def residential_cap_ms(*, v_ego_ms: float, map_limit_ms=None,
+def residential_cap_ms(*, v_ego_ms: float, cap_kph=None, map_limit_ms=None,
                        map_limit_ahead_ms=None,
                        map_limit_ahead_distance_m=None) -> float | None:
   """Item 5 cap, or None when no residential/low-limit section applies."""
-  residential_cap = RESIDENTIAL_LIMIT_KPH * KPH_TO_MS
+  try:
+    cap_value = float(cap_kph)
+  except (TypeError, ValueError):
+    cap_value = RESIDENTIAL_LIMIT_KPH
+  cap_value = max(20.0, min(40.0, cap_value))
+  residential_cap = cap_value * KPH_TO_MS
   cap = None
   current = _plausible_limit_ms(map_limit_ms)
   if current is not None and current <= residential_cap + 1e-6:

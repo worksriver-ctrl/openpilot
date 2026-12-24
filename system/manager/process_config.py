@@ -144,6 +144,7 @@ procs = [
   PythonProcess("ubloxd", "system.ubloxd.ubloxd", ublox, enabled=TICI),
   PythonProcess("pigeond", "system.ubloxd.pigeond", ublox, enabled=TICI),
   PythonProcess("plannerd", "selfdrive.controls.plannerd", not_long_maneuver),
+  PythonProcess("falcon_settingsd", "sunnypilot.falconpilot.settings_daemon", always_run, restart_if_crash=True),
   PythonProcess("falcon_traffic_detectord", "sunnypilot.falconpilot.traffic_detector_daemon", only_onroad),
   PythonProcess("maneuversd", "tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("lateral_maneuversd", "tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
