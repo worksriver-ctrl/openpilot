@@ -51,7 +51,11 @@ class FalconPilotPairingDialog(Widget):
         左上の閉じるボタン（×）で gui_app.pop_widget()。
     """
 
-    _CLOSE_SIZE = 110
+    # mici 536x240 でもタイトルを潰さない大きさ（rect比例で拡大）
+    _CLOSE_SIZE = 40
+    # オフライン/登録失敗で開いた場合の再発行間隔（秒）。
+    # 開いた瞬間の瞬断で「ネット接続が必要です」のまま固定化させない。
+    _RETRY_SECONDS = 15.0
 
     def __init__(self, controller=None):
         if Widget is not object:
@@ -60,6 +64,7 @@ class FalconPilotPairingDialog(Widget):
         self._model = None
         self._enabled = True
         self._close_was_down = False
+        self._last_issue_at = 0.0
 
     # Widget契約（本体では基底と同等動作。机上フォールバックでも使える）
     def set_enabled(self, enabled):
@@ -81,6 +86,8 @@ class FalconPilotPairingDialog(Widget):
                 "message": "ペアリングを開始できません",
             }
             return self._model
+        import time
+        self._last_issue_at = time.monotonic()
         self._model = self._controller.open()
         return self._model
 
@@ -93,7 +100,14 @@ class FalconPilotPairingDialog(Widget):
 
     def _current_model(self):
         if self._controller is not None:
-            return self._controller.view_model(), self._controller.qr_matrix()
+            model = self._controller.view_model()
+            if model.get("state") in ("offline", "error"):
+                import time
+                now = time.monotonic()
+                if now - self._last_issue_at >= self._RETRY_SECONDS:
+                    self._last_issue_at = now
+                    model = self._controller.open()
+            return model, self._controller.qr_matrix()
         model = self._model or {
             "qrPayload": None,
             "message": "ペアリングを開始できません"}
@@ -133,16 +147,22 @@ class FalconPilotPairingDialog(Widget):
         return -1
 
     def _close_rect(self, rl_module, rect):
+        scale = min(max(1.0, float(rect.width)) / 536.0,
+                    max(1.0, float(rect.height)) / 240.0)
+        size = max(32.0, self._CLOSE_SIZE * scale)
+        margin = max(8.0, 12.0 * scale)
         return rl_module.Rectangle(
-            rect.x + 30, rect.y + 30, self._CLOSE_SIZE, self._CLOSE_SIZE)
+            rect.x + margin, rect.y + margin, size, size)
 
     def _draw_close(self, rl_module, rect):
         close = self._close_rect(rl_module, rect)
         rl_module.draw_rectangle(
             int(close.x), int(close.y), int(close.width), int(close.height),
             rl_module.Color(70, 70, 70, 255))
+        font_size = max(20, int(close.height * 0.6))
         rl_module.draw_text(
-            "×", int(close.x + 35), int(close.y + 25), 60,
+            "×", int(close.x + close.width * 0.32),
+            int(close.y + close.height * 0.18), font_size,
             rl_module.Color(255, 255, 255, 255))
 
     def _handle_close(self, rl_module, rect):

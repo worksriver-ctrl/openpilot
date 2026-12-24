@@ -20,6 +20,13 @@ from .registrar import PairingRegistrar
 from .state import get_pairing_enabled, get_string, set_string
 
 PARAM_ENDPOINT = "FalconPilotPairingEndpoint"
+# Param未設定時の既定登録先。プロジェクト falcon-pilot-926e7、
+# Functionsリージョン既定 us-central1（フロント pairing.ts と一致）。
+# Cloud Functions未配置の間は登録が失敗しQRは出ない（fail-closed）。
+# 配置後に実URLが異なる場合は Param で上書きする。
+DEFAULT_ENDPOINT = (
+    "https://us-central1-falcon-pilot-926e7.cloudfunctions.net"
+    "/pairingRegister")
 _ALLOWED_ALGS = ("RS256", "ES256")
 
 
@@ -101,7 +108,8 @@ def build_controller(*, params, key_pair: Tuple[object, object, object],
         return None
     endpoint = values.get(PARAM_ENDPOINT)
     registrar = PairingRegistrar(
-        endpoint=endpoint if isinstance(endpoint, str) else None,
+        endpoint=endpoint if isinstance(endpoint, str) and endpoint
+        else DEFAULT_ENDPOINT,
         signer=signer, transport=transport)
     return PairingController(
         params=values, public_key=public_der,
@@ -112,12 +120,19 @@ def make_is_online(sm) -> Callable[[], bool]:
     """ui_state.sm（SubMaster）から接続判定を作る。
 
     deviceState.networkType != none（wifi/cell/ethernet）でオンライン。
-    sm 未更新・例外・型異常は False（発行しない、fail-closed）。
-    registration_manager.py の公式判定と同じ基準。
+    公式判定（mici sunnylink / registration_manager）と同じく直近値を読む。
+
+    注意: sm.updated["deviceState"] を条件にしてはいけない。updated は
+    sm.update() のたびに全リセットされ、その周期に受信したサービスだけ
+    True になる。deviceState は 2Hz、UI は約60fps のため、updated 条件では
+    約97%のフレームで「未接続」になり、自宅Wi-FiでもQRが出なかった
+    （2026-12-24 実機障害）。鮮度は alive（受信間隔が周期の10倍以内）で見る。
+    例外・型異常・alive が厳密に False の場合は False（fail-closed）。
     """
     def is_online() -> bool:
         try:
-            if not sm.updated["deviceState"]:
+            alive = getattr(sm, "alive", None)
+            if isinstance(alive, dict) and alive.get("deviceState") is False:
                 return False
             network_type = sm["deviceState"].networkType
             raw = getattr(network_type, "raw", network_type)

@@ -224,7 +224,12 @@ class PairingDisplay:
         elif self.state is DisplayState.EXPIRED:
             base["message"] = "コードの有効期限が切れました。開き直してください"
         elif self.state is DisplayState.ERROR:
-            base["message"] = "登録に失敗しました。QRコードは表示しません"
+            # 原因を切り分けられる文言にする（QRは出さない、fail-closed）
+            if self.last_error == "registration_failed":
+                base["message"] = ("サーバー登録に失敗しました。"
+                                   "しばらく待つと自動で再試行します")
+            else:
+                base["message"] = "登録に失敗しました。QRコードは表示しません"
         else:
             base["message"] = "ペアリングを開始してください"
         return base
