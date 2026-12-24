@@ -16,6 +16,7 @@ from openpilot.sunnypilot.falconpilot.speed_policy import (PARAM_RESIDENTIAL_30,
                                                              PARAM_TURN_SPEED_KPH, TURN_SPEED_DEFAULT_KPH, SpeedLimitLink,
                                                              TurnSlowdown, clamp_turn_speed_kph, residential_cap_ms)
 from openpilot.sunnypilot.falconpilot.hill_hold import HillHold
+from openpilot.sunnypilot.falconpilot.traffic_light import PARAM_TRAFFIC_LIGHT_STOP, TrafficLightStop
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
@@ -54,6 +55,8 @@ class LongitudinalPlannerSP:
     self._turn_speed_kph = TURN_SPEED_DEFAULT_KPH
     self._turn_slowdown = TurnSlowdown()
     self._hill_hold = HillHold()
+    self._traffic_light_stop = TrafficLightStop()
+    self._traffic_light_stop_enabled = False
 
   def _refresh_falcon_caps(self) -> None:
     now = time.monotonic()
@@ -67,6 +70,9 @@ class LongitudinalPlannerSP:
     self._turn_slowdown_enabled = falcon_get_bool(self._falcon_params, PARAM_TURN_SLOWDOWN, default=True)
     self._turn_speed_kph = clamp_turn_speed_kph(
       falcon_get_int(self._falcon_params, PARAM_TURN_SPEED_KPH, default=TURN_SPEED_DEFAULT_KPH))
+    # Default OFF: no verified traffic-light/stop-line detector yet.
+    self._traffic_light_stop_enabled = falcon_get_bool(
+      self._falcon_params, PARAM_TRAFFIC_LIGHT_STOP, default=False)
 
   def is_e2e(self, sm: messaging.SubMaster) -> bool:
     experimental_mode = sm['selfdriveState'].experimentalMode
@@ -151,10 +157,25 @@ class LongitudinalPlannerSP:
       if hill["v_cap_ms"] is not None:
         self.output_v_target = min(self.output_v_target, hill["v_cap_ms"])
         self.output_a_target = min(self.output_a_target, 0.0)
+      # FalconPilot traffic-light stop: stop at the white stop line
+      # on camera-confirmed red, never by distance to the light and
+      # never from map alone.  No verified detector exists in this
+      # tree yet, so no detection is fed and this cannot brake; the
+      # wiring is downward-only cap via min() when a detector lands.
+      tl = self._traffic_light_stop.update(
+        color=None, color_confidence=None,
+        stop_line_distance_m=None, stop_line_confidence=None,
+        v_ego_ms=CS.vEgo, gas_pressed=CS.gasPressed,
+        long_enabled=long_enabled, long_override=long_override,
+        enabled=self._traffic_light_stop_enabled,
+        now=time.monotonic())
+      if tl["v_cap_ms"] is not None:
+        self.output_v_target = min(self.output_v_target, tl["v_cap_ms"])
     else:
       self._speed_limit_link.reset()
       self._turn_slowdown.reset()
       self._hill_hold.reset()
+      self._traffic_light_stop.reset()
     return self.output_v_target, self.output_a_target
 
   def update(self, sm: messaging.SubMaster) -> None:
