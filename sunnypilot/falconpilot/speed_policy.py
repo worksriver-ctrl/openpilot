@@ -8,14 +8,33 @@ field, so a residential road whose map limit is missing or above
 30 km/h cannot be detected here; that case is left untouched rather
 than guessed.
 
-Item 6 (speed-limit link): cap the longitudinal target at the resolved
-speed limit (sign recognition / map, per the existing resolver policy).
+Item 6 (speed-limit link): gently accelerate up to the posted (sign /
+map resolved) speed limit.  Sunnypilot's SpeedLimitAssist does not do
+this in practice in Japan: its confirm-speed threshold is 80 km/h, so
+below that every limit change needs a button confirmation within a
+short pre-active window, and the planner's min() with the driver set
+speed means the target can never rise above the set speed anyway.
 
-Both items only ever lower the target (``min``): a deliberately lower
-driver set speed is never raised, and lower targets from a lead car,
-curve control, or any other source always win.  Invalid or implausible
-limits are ignored (fail-open to the existing targets), and nothing is
-applied while longitudinal control is off or the driver is overriding.
+This link instead works as follows:
+
+- "Following" starts only when the driver set speed is at or above the
+  current limit, i.e. the driver has shown intent to travel at the
+  limit.  While following, the target is ramped gently
+  (``GENTLE_ACCEL_MS2``, tapering near the limit) up to the limit, even
+  if the limit rises above the original set speed.
+- A deliberately lower set speed (below the limit) is never raised:
+  the link only caps the target at the limit, downward only.  Lowering
+  the set speed below the limit while following cancels following
+  immediately and the new set speed is respected.
+- Lower targets from a lead car, curve control, the residential cap,
+  or any other source always win, and the ramp is pulled down to them
+  so resuming afterwards is gentle instead of a jump.
+- A limit decrease caps the target immediately (downward is never
+  ramped).  Invalid or implausible limits are ignored; a briefly lost
+  limit is held for ``LIMIT_HOLD_S`` to bridge flicker, then following
+  ends and the driver set speed governs again.
+- Nothing is applied while longitudinal control is off or the driver
+  is overriding; both reset the link state.
 """
 from __future__ import annotations
 
@@ -31,6 +50,18 @@ MAX_PLAUSIBLE_LIMIT_KPH = 120.0
 # for an approaching low-limit section.
 APPROACH_DECEL_MS2 = 1.0
 APPROACH_MARGIN_M = 10.0
+
+# Item 6 gentle acceleration: target-speed ramp rate and accel cap while
+# ramping up to the limit.  Well below the planner's normal cruise accel
+# (0.6-1.6 m/s^2 by speed) and Sunnypilot SLA's LIMIT_MAX_ACC (1.0).
+GENTLE_ACCEL_MS2 = 0.5
+GENTLE_ACCEL_CAP_MS2 = 0.6
+# Set speed within this of the limit counts as "at the limit" intent.
+FOLLOW_TOLERANCE_MS = 1.5 * KPH_TO_MS
+# Bridge brief limit flicker (sign/map source dropout) while following.
+LIMIT_HOLD_S = 3.0
+# Largest dt credited to the ramp in one update (stall protection).
+MAX_DT_S = 0.2
 
 PARAM_RESIDENTIAL_30 = "FalconResidential30Enabled"
 PARAM_SPEED_LIMIT_LINK = "FalconSpeedLimitLinkEnabled"
@@ -49,15 +80,38 @@ def _plausible_limit_ms(value) -> float | None:
   return limit
 
 
+def _finite(value, default=None):
+  try:
+    value = float(value)
+  except (TypeError, ValueError):
+    return default
+  return value if math.isfinite(value) else default
+
+
 def approach_distance_m(v_ego_ms: float, target_ms: float) -> float:
   """Distance needed to slow from v_ego to target at APPROACH_DECEL_MS2."""
-  try:
-    v_ego = float(v_ego_ms)
-  except (TypeError, ValueError):
-    return 0.0
-  if not math.isfinite(v_ego) or v_ego <= target_ms:
+  v_ego = _finite(v_ego_ms)
+  if v_ego is None or v_ego <= target_ms:
     return APPROACH_MARGIN_M
   return (v_ego ** 2 - target_ms ** 2) / (2.0 * APPROACH_DECEL_MS2) + APPROACH_MARGIN_M
+
+
+def residential_cap_ms(*, v_ego_ms: float, map_limit_ms=None,
+                       map_limit_ahead_ms=None,
+                       map_limit_ahead_distance_m=None) -> float | None:
+  """Item 5 cap, or None when no residential/low-limit section applies."""
+  residential_cap = RESIDENTIAL_LIMIT_KPH * KPH_TO_MS
+  cap = None
+  current = _plausible_limit_ms(map_limit_ms)
+  if current is not None and current <= residential_cap + 1e-6:
+    cap = current
+  ahead = _plausible_limit_ms(map_limit_ahead_ms)
+  if ahead is not None and ahead <= residential_cap + 1e-6:
+    distance = _finite(map_limit_ahead_distance_m)
+    if distance is not None and distance >= 0:
+      if distance <= approach_distance_m(v_ego_ms, min(ahead, residential_cap)):
+        cap = ahead if cap is None else min(cap, ahead)
+  return cap
 
 
 def apply_speed_caps(v_target_ms: float, *, v_ego_ms: float,
@@ -66,38 +120,121 @@ def apply_speed_caps(v_target_ms: float, *, v_ego_ms: float,
                      resolved_limit_ms=None,
                      map_limit_ms=None, map_limit_ahead_ms=None,
                      map_limit_ahead_distance_m=None) -> float:
-  """Return v_target capped by items 5-6; never higher than the input."""
-  try:
-    v_target = float(v_target_ms)
-  except (TypeError, ValueError):
-    return v_target_ms
-  if not math.isfinite(v_target) or v_target <= 0:
+  """Stateless downward-only caps (item 5 + hard cap at the limit).
+
+  Kept for callers/tests that only need capping; the planner uses
+  ``SpeedLimitLink`` for item 6 so the target can also rise gently.
+  """
+  v_target = _finite(v_target_ms)
+  if v_target is None or v_target <= 0:
     return v_target_ms
   if not long_enabled or long_override:
     return v_target
 
   cap = v_target
-
-  # Item 6: follow the resolved speed limit, downward only.
   if speed_limit_link_enabled:
     limit = _plausible_limit_ms(resolved_limit_ms)
     if limit is not None:
       cap = min(cap, limit)
-
-  # Item 5: residential / low-limit sections, 30 km/h ceiling.
   if residential_enabled:
-    residential_cap = RESIDENTIAL_LIMIT_KPH * KPH_TO_MS
-    current = _plausible_limit_ms(map_limit_ms)
-    if current is not None and current <= residential_cap + 1e-6:
-      cap = min(cap, current)
-    ahead = _plausible_limit_ms(map_limit_ahead_ms)
-    if ahead is not None and ahead <= residential_cap + 1e-6:
-      try:
-        distance = float(map_limit_ahead_distance_m)
-      except (TypeError, ValueError):
-        distance = None
-      if distance is not None and math.isfinite(distance) and distance >= 0:
-        if distance <= approach_distance_m(v_ego_ms, min(ahead, residential_cap)):
-          cap = min(cap, ahead)
-
+    res_cap = residential_cap_ms(
+      v_ego_ms=v_ego_ms, map_limit_ms=map_limit_ms,
+      map_limit_ahead_ms=map_limit_ahead_ms,
+      map_limit_ahead_distance_m=map_limit_ahead_distance_m)
+    if res_cap is not None:
+      cap = min(cap, res_cap)
   return min(v_target, cap)
+
+
+class SpeedLimitLink:
+  """Item 6: gently accelerate up to the posted speed limit.
+
+  Call ``update`` once per planner cycle.  Returns
+  ``(v_target_ms, accel_cap_ms2_or_None)``.
+  """
+
+  def __init__(self):
+    self.reset()
+
+  def reset(self) -> None:
+    self.following = False
+    self._ramp_ms = None
+    self._prev_v_cruise_ms = None
+    self._held_limit_ms = None
+    self._held_limit_until = None
+    self._prev_now = None
+
+  def update(self, *, v_cruise_ms: float, other_cap_ms: float, v_ego_ms: float,
+             long_enabled: bool, long_override: bool, enabled: bool,
+             resolved_limit_ms=None, now: float) -> tuple[float, float | None]:
+    """other_cap_ms: lowest target from lead/curve/residential/etc.
+
+    Use a large value (e.g. V_CRUISE_UNSET) when nothing else constrains.
+    The driver set speed is passed separately as v_cruise_ms so the link
+    can tell deliberate low set speeds from limit-following intent.
+    """
+    v_cruise = _finite(v_cruise_ms)
+    v_ego = _finite(v_ego_ms, 0.0)
+    other_cap = _finite(other_cap_ms, math.inf)
+    if v_cruise is None or v_cruise <= 0:
+      self.reset()
+      return v_cruise_ms, None
+    if not enabled or not long_enabled or long_override:
+      self.reset()
+      return min(v_cruise, other_cap), None
+
+    now = _finite(now, 0.0)
+    dt = 0.0 if self._prev_now is None else min(max(now - self._prev_now, 0.0), MAX_DT_S)
+    self._prev_now = now
+
+    limit = _plausible_limit_ms(resolved_limit_ms)
+    if limit is not None:
+      self._held_limit_ms = limit
+      self._held_limit_until = now + LIMIT_HOLD_S
+    elif self.following and self._held_limit_ms is not None and now <= self._held_limit_until:
+      limit = self._held_limit_ms  # bridge flicker while following
+    elif self.following:
+      # Limit gone for good: stop following, set speed governs again.
+      self.following = False
+      self._ramp_ms = None
+      self._held_limit_ms = None
+
+    # Driver lowered the set speed below the limit: deliberate intent,
+    # cancel following at once and respect the new set speed.
+    if (self.following and limit is not None and self._prev_v_cruise_ms is not None
+        and v_cruise < self._prev_v_cruise_ms - 0.5 * KPH_TO_MS
+        and v_cruise < limit - FOLLOW_TOLERANCE_MS):
+      self.following = False
+      self._ramp_ms = None
+    self._prev_v_cruise_ms = v_cruise
+
+    if not self.following:
+      if limit is not None and v_cruise >= limit - FOLLOW_TOLERANCE_MS:
+        self.following = True
+        # Start the ramp at current speed so engaging never jumps.
+        self._ramp_ms = min(limit, max(v_ego, 0.0))
+      else:
+        # Deliberately low set speed (or no limit): cap downward only.
+        cap = v_cruise if limit is None else min(v_cruise, limit)
+        return min(cap, other_cap), None
+
+    desired = limit  # following implies a (possibly held) limit
+    if self._ramp_ms is None:
+      self._ramp_ms = min(desired, max(v_ego, 0.0))
+    if desired < self._ramp_ms:
+      self._ramp_ms = desired  # limit decrease: cap immediately
+    elif desired > self._ramp_ms:
+      gap = desired - self._ramp_ms
+      # Taper the ramp rate near the limit for a smooth arrival.
+      rate = GENTLE_ACCEL_MS2 if gap > 2.0 else max(0.15, 0.25 * gap)
+      self._ramp_ms += min(gap, rate * dt)
+
+    # Lead car / curve / residential constraint: it wins, and the ramp
+    # is pulled down toward it so resuming afterwards stays gentle.
+    if other_cap < self._ramp_ms:
+      self._ramp_ms = max(other_cap, min(self._ramp_ms, max(v_ego, 0.0)))
+
+    accel_cap = None
+    if self._ramp_ms < desired - 0.1 or v_ego < self._ramp_ms - 0.5:
+      accel_cap = GENTLE_ACCEL_CAP_MS2
+    return min(self._ramp_ms, other_cap), accel_cap

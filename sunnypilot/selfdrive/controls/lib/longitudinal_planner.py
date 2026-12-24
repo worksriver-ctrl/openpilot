@@ -12,7 +12,7 @@ from opendbc.car import structs
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool as falcon_get_bool
-from openpilot.sunnypilot.falconpilot.speed_policy import PARAM_RESIDENTIAL_30, PARAM_SPEED_LIMIT_LINK, apply_speed_caps
+from openpilot.sunnypilot.falconpilot.speed_policy import PARAM_RESIDENTIAL_30, PARAM_SPEED_LIMIT_LINK, SpeedLimitLink, residential_cap_ms
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
@@ -46,6 +46,7 @@ class LongitudinalPlannerSP:
     self._falcon_caps_refresh = 0.
     self._residential_30_enabled = True
     self._speed_limit_link_enabled = True
+    self._speed_limit_link = SpeedLimitLink()
 
   def _refresh_falcon_caps(self) -> None:
     now = time.monotonic()
@@ -94,19 +95,33 @@ class LongitudinalPlannerSP:
     self.output_v_target, self.output_a_target = targets[self.source]
 
     # FalconPilot items 5-6: residential 30 km/h cap + speed-limit link.
-    # Lower-only: driver set speed and lead/curve targets are never raised.
+    # Item 6 gently accelerates up to the posted limit when the driver
+    # set speed shows limit-following intent; a deliberately lower set
+    # speed is never raised, and lead/curve/residential targets win.
     self._refresh_falcon_caps()
-    map_data = sm['liveMapDataSP']
-    self.output_v_target = apply_speed_caps(
-      self.output_v_target, v_ego_ms=v_ego,
-      long_enabled=long_enabled, long_override=long_override,
-      residential_enabled=self._residential_30_enabled,
-      speed_limit_link_enabled=self._speed_limit_link_enabled,
-      resolved_limit_ms=self.resolver.speed_limit if self.resolver.speed_limit_valid else None,
-      map_limit_ms=map_data.speedLimit if map_data.speedLimitValid else None,
-      map_limit_ahead_ms=map_data.speedLimitAhead if map_data.speedLimitAheadValid else None,
-      map_limit_ahead_distance_m=map_data.speedLimitAheadDistance if map_data.speedLimitAheadValid else None,
-    )
+    if long_enabled and not long_override:
+      map_data = sm['liveMapDataSP']
+      res_cap = residential_cap_ms(
+        v_ego_ms=CS.vEgo,
+        map_limit_ms=map_data.speedLimit if map_data.speedLimitValid else None,
+        map_limit_ahead_ms=map_data.speedLimitAhead if map_data.speedLimitAheadValid else None,
+        map_limit_ahead_distance_m=map_data.speedLimitAheadDistance if map_data.speedLimitAheadValid else None,
+      ) if self._residential_30_enabled else None
+      # Everything except the driver set speed constrains the link.
+      other_cap = min(self.scc.vision.output_v_target, self.scc.map.output_v_target,
+                      self.sla.output_v_target,
+                      res_cap if res_cap is not None else float('inf'))
+      self.output_v_target, accel_cap = self._speed_limit_link.update(
+        v_cruise_ms=v_cruise, other_cap_ms=other_cap, v_ego_ms=CS.vEgo,
+        long_enabled=long_enabled, long_override=long_override,
+        enabled=self._speed_limit_link_enabled,
+        resolved_limit_ms=self.resolver.speed_limit if self.resolver.speed_limit_valid else None,
+        now=time.monotonic(),
+      )
+      if accel_cap is not None:
+        self.output_a_target = min(self.output_a_target, accel_cap)
+    else:
+      self._speed_limit_link.reset()
     return self.output_v_target, self.output_a_target
 
   def update(self, sm: messaging.SubMaster) -> None:
