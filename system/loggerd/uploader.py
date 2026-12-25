@@ -18,6 +18,10 @@ from openpilot.common.realtime import set_core_affinity
 from openpilot.system.hardware.hw import Paths
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.common.swaglog import cloudlog
+try:
+  from openpilot.sunnypilot.falconpilot.upload_policy import should_skip_upload
+except ImportError:
+  from sunnypilot.falconpilot.upload_policy import should_skip_upload
 
 NetworkType = log.DeviceState.NetworkType
 UPLOAD_ATTR_NAME = 'user.upload'
@@ -87,7 +91,15 @@ class Uploader:
     self.immediate_folders = ["crash/", "boot/"]
     self.immediate_priority = {"qlog": 0, "qlog.zst": 0, "qcamera.ts": 1}
 
+  def _onroad_uploads(self) -> bool:
+    # Falcon Pilot: fail-closed; unreadable means video stays local.
+    try:
+      return bool(self.params.get_bool("OnroadUploads"))
+    except Exception:
+      return False
+
   def list_upload_files(self, metered: bool) -> Iterator[tuple[str, str, str]]:
+    onroad_uploads = self._onroad_uploads()
     r = self.params.get("AthenadRecentlyViewedRoutes")
     requested_routes = [] if r is None else [route for route in r.split(",") if route]
 
@@ -123,6 +135,11 @@ class Uploader:
 
           if name == "qcamera.ts" and not any(logdir.startswith(r.split('|')[-1]) for r in requested_routes):
             continue
+
+        # Falcon Pilot: no video upload while OnroadUploads is off,
+        # including parked with a network connection. Logs still upload.
+        if should_skip_upload(name, onroad_uploads):
+          continue
 
         yield name, key, fn
 
@@ -163,6 +180,10 @@ class Uploader:
         stream.close()
 
   def upload(self, name: str, key: str, fn: str, network_type: int, metered: bool) -> bool:
+    if should_skip_upload(name, self._onroad_uploads()):
+      cloudlog.event("upload_skipped_no_video", key=key, fn=fn)
+      return False
+
     try:
       sz = os.path.getsize(fn)
     except OSError:
