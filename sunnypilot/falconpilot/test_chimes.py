@@ -55,7 +55,7 @@ def test_lead_chime_never_when_invalid():
   for override in (dict(enabled=False), dict(status=False),
                    dict(d_rel_m=61.0), dict(d_rel_m=1.0),
                    dict(y_rel_m=2.5), dict(v_lead_ms=6.0),
-                   dict(v_ego_ms=0.0), dict(d_rel_m=float("nan")),
+                   dict(v_ego_ms=30.0), dict(v_ego_ms=-1.0), dict(d_rel_m=float("nan")),
                    dict(v_lead_ms=float("inf"))):
     chime = lc.LeadChime()
     kw = dict(LEAD, **override)
@@ -68,14 +68,46 @@ def test_lead_chime_cooldown_and_rearm():
            if chime.update(t / 10, **LEAD)]
   assert len(fired) == 1  # same episode (0-10 s), no repeat
   # Lead disappears 3 s (rearm), returns at 13 s, inside the 15 s
-  # cooldown from the 0.5 s chime: suppressed for that episode.
+  # cooldown from the 0.5 s chime: held, then fires late once the
+  # cooldown expires while the lead is still present (not silenced).
   for t in range(101, 131):
     chime.update(t / 10, **dict(LEAD, status=False))
-  assert not any(chime.update(t / 10, **LEAD) for t in range(131, 181))
+  assert not any(chime.update(t / 10, **LEAD) for t in range(131, 155))
+  assert any(chime.update(t / 10, **LEAD) for t in range(155, 181))
   # After cooldown and a fresh absence, it can fire again.
   for t in range(181, 211):
     chime.update(t / 10, **dict(LEAD, status=False))
-  assert any(chime.update(t / 10, **LEAD) for t in range(211, 261))
+  # 遅延発火（約15.5秒）からのクールダウン明けに再発火する。
+  assert any(chime.update(t / 10, **LEAD) for t in range(211, 321))
+
+
+def test_lead_chime_stopped_ego_signal_wait():
+  # 自車停止中（信号待ち）に現れた前車でも1回鳴る。
+  chime = lc.LeadChime()
+  kw = dict(LEAD, v_ego_ms=0.0)
+  results = [chime.update(t / 20, **kw) for t in range(200)]
+  assert results.count(True) == 1, results
+
+
+def test_lead_chime_flicker_tolerated():
+  # 0.4秒周期のちらつきでも安定扱いで1回鳴る。
+  chime = lc.LeadChime()
+  n = 0
+  for t in range(200):
+    n += chime.update(t / 20, **dict(LEAD, status=(t % 8) < 4))
+  assert n == 1, n
+  # 長い途切れ（1秒周期）では鳴らない。
+  chime = lc.LeadChime()
+  n = 0
+  for t in range(400):
+    n += chime.update(t / 20, **dict(LEAD, status=(t % 20) < 4))
+  assert n == 0, n
+
+
+def test_lead_chime_sparse_samples_no_fire():
+  chime = lc.LeadChime()
+  assert chime.update(0.0, **LEAD) is False
+  assert chime.update(10.0, **LEAD) is False
 
 
 if __name__ == "__main__":

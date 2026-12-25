@@ -38,6 +38,7 @@ ALLOWED = {
   "deviceLink": ("bool", None, None, "FalconPilotPairingEnabled"),
   "tailscale": ("bool", None, None, None),
   "greenLightNotice": ("bool", None, None, None),
+  "leadChime": ("bool", None, None, "FalconLeadChimeEnabled"),
 }
 INVERTED = {"noVideoUpload"}
 
