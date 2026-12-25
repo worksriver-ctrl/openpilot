@@ -5,12 +5,23 @@ intersection or T-junction is the driver's job; this only lowers the
 longitudinal target to a driver-chosen speed of at most 20 km/h
 (``FalconTurnSpeedKph``, clamped 5-20, default 20) while exactly one
 turn signal is on.  Both signals (hazards) do nothing.  To avoid
-braking for a highway lane change, it only engages at or below
-60 km/h; an urban lane change below that speed will also slow down,
-which the driver can cancel by switching the signal off or overriding.
-The cap ramps down gently from current speed (no target jump) and
-ramps back up gently after the signal goes off.  It never raises the
-target above what the rest of the planner already chose.
+braking for a highway lane change, it only engages when the signal
+is switched on at or below 60 km/h (switching it on faster never
+engages late when speed drops); an urban lane change below that
+speed will also slow down, which the driver can cancel by switching
+the signal off or overriding.  The cap ramps down gently from
+current speed (no target jump) and ramps back up gently after the
+signal goes off, following a short hold so a mid-turn auto-cancel
+does not start accelerating inside the intersection.  While
+signalling the cap never exceeds ego speed, so crawling or waiting
+to turn is never accelerated up toward the turn speed.  A forgotten
+signal is bounded: after ``TURN_MAX_SIGNAL_S`` of signal time at or
+near turn speed (waiting stopped does not count) the cap releases
+gently and does not re-engage until the signal is switched off and
+on again.  It never raises the target above what the rest of the
+planner already chose.  A late signal still cannot make the car
+reach turn speed by the junction (about 45 m is needed from
+50 km/h); that remains the driver's timing.
 
 
 Item 5 (life/residential roads, 30 km/h): when the map reports a current
@@ -104,6 +115,15 @@ TURN_ENGAGE_MAX_KPH = 60.0
 # Target-cap ramp rates: firm but not abrupt down, gentle back up.
 TURN_DECEL_MS2 = 1.8
 TURN_RESUME_ACCEL_MS2 = 0.5
+# Forgotten-signal bound: signal time at/near turn speed (ego within
+# this of it) after which the cap releases and stays off until the
+# signal is switched off/on.  Waiting stopped or crawling below turn
+# speed does not burn the timer.
+TURN_MAX_SIGNAL_S = 30.0
+TURN_TIMER_EGO_MARGIN_KPH = 2.0
+# Hold the cap this long after the signal goes off (mid-turn
+# auto-cancel) before ramping back up.
+TURN_RELEASE_HOLD_S = 2.0
 
 
 def clamp_turn_speed_kph(value) -> int:
@@ -375,6 +395,15 @@ class TurnSlowdown:
   (pre-cap) target.  Returns a cap in m/s, or None when inactive.
   The caller applies ``min(v_target, cap)``; lower targets from a lead
   car, curve control, etc. therefore always win.
+
+  Counterexample handling (desk check 2026-12-25, cases 1-8):
+  1 late signal: residual, ramp rate unchanged; 2 cap never above
+  ego speed while signalling; 3 forgotten signal times out after
+  TURN_MAX_SIGNAL_S at/near turn speed, no re-engage until off/on;
+  4 release hold after signal off; 5 urban lane change still slows
+  (known spec, bounded by 3); 6 signal on above 60 km/h never
+  engages late; 7 ego rising while active keeps the cap ramping
+  down; 8 override/cruise-off resets, re-engage starts at ego speed.
   """
 
   def __init__(self):
@@ -384,6 +413,19 @@ class TurnSlowdown:
     self.active = False
     self._cap_ms = None
     self._prev_now = None
+    self._prev_signalling = None
+    self._inhibited = False
+    self._timed_out = False
+    self._signal_time_s = 0.0
+    self._signal_off_since = None
+
+  def _finish_release(self, signalling: bool) -> None:
+    # Keep the off/on latch when a timed-out (forgotten) signal is
+    # still on, so release completion cannot immediately re-engage.
+    inhibited = self._inhibited and signalling
+    self.reset()
+    self._prev_signalling = signalling
+    self._inhibited = inhibited
 
   def update(self, *, left_blinker: bool, right_blinker: bool,
              v_ego_ms: float, v_target_ms: float,
@@ -402,25 +444,65 @@ class TurnSlowdown:
     turn_ms = clamp_turn_speed_kph(turn_speed_kph) * KPH_TO_MS
     signalling = bool(left_blinker) != bool(right_blinker)  # hazards: no
 
+    if not signalling:
+      self._inhibited = False
+      self._signal_time_s = 0.0
+
     if not self.active:
-      if not signalling or v_ego > TURN_ENGAGE_MAX_KPH * KPH_TO_MS:
+      onset = self._prev_signalling is not True
+      self._prev_signalling = signalling
+      if not signalling or self._inhibited:
+        return None
+      if v_ego > TURN_ENGAGE_MAX_KPH * KPH_TO_MS:
+        # Signal switched on at highway speed: never engage late
+        # when speed drops; require an off/on at general-road speed.
+        self._inhibited = True
+        return None
+      if not onset:
         return None
       self.active = True
-      # Start at current speed so engaging never jumps the target.
-      self._cap_ms = max(v_ego, turn_ms)
+      self._timed_out = False
+      self._signal_time_s = 0.0
+      self._signal_off_since = None
+      # Start at current speed so engaging never jumps the target,
+      # and never above it: crawling/waiting is not accelerated.
+      self._cap_ms = v_ego
       return self._cap_ms
 
-    if signalling:
-      if self._cap_ms > turn_ms:
-        self._cap_ms = max(turn_ms, self._cap_ms - TURN_DECEL_MS2 * dt)
-      elif self._cap_ms < turn_ms:
-        self._cap_ms = min(turn_ms, self._cap_ms + TURN_RESUME_ACCEL_MS2 * dt)
-      return self._cap_ms
+    self._prev_signalling = signalling
 
-    # Signal off: release gently instead of jumping back to cruise.
+    if signalling and not self._timed_out:
+      self._signal_off_since = None
+      if v_ego >= turn_ms - TURN_TIMER_EGO_MARGIN_KPH * KPH_TO_MS:
+        self._signal_time_s += dt
+      if self._signal_time_s < TURN_MAX_SIGNAL_S:
+        if self._cap_ms > turn_ms:
+          self._cap_ms = max(turn_ms, self._cap_ms - TURN_DECEL_MS2 * dt)
+        elif self._cap_ms < turn_ms:
+          self._cap_ms = min(turn_ms, self._cap_ms + TURN_RESUME_ACCEL_MS2 * dt)
+        # Never allow acceleration above ego speed while signalling:
+        # if ego is below the cap (crawl, standstill, lead braking),
+        # the cap follows ego down instead of pulling the car up.
+        self._cap_ms = min(self._cap_ms, v_ego)
+        return self._cap_ms
+      # Forgotten signal: release gently, latch until off/on.
+      self._timed_out = True
+      self._inhibited = True
+
+    # Releasing: signal off (after a hold, for mid-turn auto-cancel)
+    # or timed out (no hold).
+    if not signalling:
+      if self._signal_off_since is None:
+        self._signal_off_since = now
+        # Resume from ego speed if the cap was pinned below it.
+        self._cap_ms = max(self._cap_ms, min(v_ego, turn_ms))
+      if now - self._signal_off_since < TURN_RELEASE_HOLD_S:
+        # Hold, but still never above ego speed (no mid-turn accel).
+        self._cap_ms = min(self._cap_ms, v_ego)
+        return self._cap_ms
     self._cap_ms += TURN_RESUME_ACCEL_MS2 * dt
     v_target = _finite(v_target_ms, math.inf)
     if self._cap_ms >= v_target or self._cap_ms >= TURN_ENGAGE_MAX_KPH * KPH_TO_MS:
-      self.reset()
+      self._finish_release(signalling)
       return None
     return self._cap_ms
