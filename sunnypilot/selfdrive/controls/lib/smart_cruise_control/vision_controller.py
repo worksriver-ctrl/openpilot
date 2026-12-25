@@ -12,7 +12,9 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V, apply_curve_offset, clamp_curve_offset_kph
+from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import (CURVE_OFFSET_DEFAULT_KPH, apply_curve_offset,
+                                                                               read_curve_offset_kph, MIN_V)
 
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
 
@@ -61,7 +63,8 @@ class SmartCruiseControlVision:
     self.is_active = False
     self.enabled = self.params.get_bool("SmartCruiseControlVision")
     self.v_cruise_setpoint = 0.
-    self.curve_offset_kph = 0
+    self.curve_offset_kph = CURVE_OFFSET_DEFAULT_KPH
+    self._curve_offset_warned = False
 
     self.state = VisionState.disabled
     self.current_lat_acc = 0.
@@ -72,18 +75,18 @@ class SmartCruiseControlVision:
 
   def get_v_target_from_control(self) -> float:
     if self.is_active:
-      return apply_curve_offset(max(self.v_target, MIN_V), self.curve_offset_kph) + self.a_target * _NO_OVERSHOOT_TIME_HORIZON
+      return apply_curve_offset(self.v_target, self.curve_offset_kph) + self.a_target * _NO_OVERSHOOT_TIME_HORIZON
 
     return V_CRUISE_UNSET
 
   def _update_params(self) -> None:
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlVision")
-      try:
+      def _read_curve_offset():
         from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_int as _falcon_get_int
-        self.curve_offset_kph = clamp_curve_offset_kph(_falcon_get_int(self.params, "FalconCurveSpeedOffsetKph", default=-5))
-      except Exception:
-        self.curve_offset_kph = 0
+        return _falcon_get_int(self.params, "FalconCurveSpeedOffsetKph", default=CURVE_OFFSET_DEFAULT_KPH)
+      self.curve_offset_kph, self._curve_offset_warned = read_curve_offset_kph(
+        _read_curve_offset, self.curve_offset_kph, self._curve_offset_warned, cloudlog.warning)
 
   def _update_calculations(self, sm: messaging.SubMaster) -> None:
     if not self.long_enabled:

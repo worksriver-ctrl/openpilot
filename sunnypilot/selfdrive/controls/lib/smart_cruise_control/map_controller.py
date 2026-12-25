@@ -8,7 +8,9 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.navd.helpers import coordinate_from_param, Coordinate
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V, apply_curve_offset, clamp_curve_offset_kph
+from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import (CURVE_OFFSET_DEFAULT_KPH, apply_curve_offset,
+                                                                               read_curve_offset_kph)
 
 MapState = VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.MapState
 
@@ -80,7 +82,8 @@ class SmartCruiseControlMap:
     self.is_active = False
     self.state = MapState.disabled
     self.v_cruise = 0
-    self.curve_offset_kph = 0
+    self.curve_offset_kph = CURVE_OFFSET_DEFAULT_KPH
+    self._curve_offset_warned = False
     self.target_lat = 0.0
     self.target_lon = 0.0
     self.frame = -1
@@ -90,7 +93,7 @@ class SmartCruiseControlMap:
 
   def get_v_target_from_control(self) -> float:
     if self.is_active:
-      return apply_curve_offset(max(self.v_target, MIN_V), self.curve_offset_kph)
+      return apply_curve_offset(self.v_target, self.curve_offset_kph)
 
     return V_CRUISE_UNSET
 
@@ -100,11 +103,11 @@ class SmartCruiseControlMap:
   def update_params(self):
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlMap")
-      try:
+      def _read_curve_offset():
         from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_int as _falcon_get_int
-        self.curve_offset_kph = clamp_curve_offset_kph(_falcon_get_int(self.params, "FalconCurveSpeedOffsetKph", default=-5))
-      except Exception:
-        self.curve_offset_kph = 0
+        return _falcon_get_int(self.params, "FalconCurveSpeedOffsetKph", default=CURVE_OFFSET_DEFAULT_KPH)
+      self.curve_offset_kph, self._curve_offset_warned = read_curve_offset_kph(
+        _read_curve_offset, self.curve_offset_kph, self._curve_offset_warned, cloudlog.warning)
 
   def update_calculations(self) -> None:
     self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
