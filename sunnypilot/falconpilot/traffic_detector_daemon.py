@@ -5,9 +5,12 @@ Reads the road camera via VisionIPC, runs the classical-CV detector
 result as JSON for the longitudinal planner (file IPC because the
 cereal/params binaries in the prebuilt tree cannot gain new fields).
 
-Fail-closed: publishes nothing while the toggle is OFF, and any
+Fail-closed: publishes nothing while both toggles are OFF, and any
 error simply stops publishing; the planner rejects stale data and
-never brakes.  DESK only, unverified on device.
+never brakes.  The detector runs when either the stop toggle or
+the log-only toggle is ON; log-only mode cannot brake (the gate in
+traffic_light.py keeps the brake path disconnected).  DESK only,
+unverified on device.
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ import numpy as np
 from openpilot.common.params import Params
 from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool
 from openpilot.sunnypilot.falconpilot.traffic_detector import TrafficDetector, write_detection
-from openpilot.sunnypilot.falconpilot.traffic_light import PARAM_TRAFFIC_LIGHT_STOP
+from openpilot.sunnypilot.falconpilot.traffic_light import PARAM_TRAFFIC_LIGHT_LOG, PARAM_TRAFFIC_LIGHT_STOP
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
 RUN_PERIOD_S = 0.1
@@ -59,7 +62,8 @@ def main():
     now = time.monotonic()
     if now - last_toggle_check >= TOGGLE_CHECK_PERIOD_S:
       last_toggle_check = now
-      enabled = get_bool(params, PARAM_TRAFFIC_LIGHT_STOP, default=False)
+      enabled = (get_bool(params, PARAM_TRAFFIC_LIGHT_STOP, default=False)
+                 or get_bool(params, PARAM_TRAFFIC_LIGHT_LOG, default=False))
       if not enabled:
         detector.reset()
     if not enabled:

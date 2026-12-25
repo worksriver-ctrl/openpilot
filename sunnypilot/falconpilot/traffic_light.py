@@ -26,10 +26,22 @@ light:
 Detection is fed by traffic_detector.py (classical CV, file IPC
 from traffic_detector_daemon.py).  It is unverified on device, so
 the toggle defaults OFF (DESK only).
+
+Log-only validation mode (separate toggle, also default OFF):
+FalconTrafficLightLogEnabled runs the detector and a *shadow* copy
+of this control, recording what braking would have done, while the
+real brake path stays physically disconnected.  The gate below is
+the only route to a speed cap, and it can only produce one from
+the real control when FalconTrafficLightStopEnabled is ON; the
+shadow result is returned separately for logging and is never
+applied.  See TrafficLightGate and its counterexample tests.
 """
 from __future__ import annotations
 
+import json
 import math
+import os
+import time
 
 try:
   from openpilot.sunnypilot.falconpilot.stop_control import StopController, STOP_OFFSET_M
@@ -42,6 +54,14 @@ except ImportError:  # desk tests load this file directly
   StopController, STOP_OFFSET_M = _mod.StopController, _mod.STOP_OFFSET_M
 
 PARAM_TRAFFIC_LIGHT_STOP = "FalconTrafficLightStopEnabled"
+# Log-only validation toggle: detector + shadow control + log file.
+# Default OFF; turning it ON can never brake (see TrafficLightGate).
+PARAM_TRAFFIC_LIGHT_LOG = "FalconTrafficLightLogEnabled"
+# Shadow log destination on device (numbers/state only, no images;
+# consistent with the no-video-upload policy).  JSON lines.
+TRAFFIC_LOG_PATH = "/data/falcon_traffic_log/traffic.jsonl"
+TRAFFIC_LOG_MAX_BYTES = 64 * 1024 * 1024
+TRAFFIC_LOG_MIN_INTERVAL_S = 1.0
 
 MIN_COLOR_CONFIDENCE = 0.7
 MIN_LINE_CONFIDENCE = 0.7
@@ -162,3 +182,136 @@ class TrafficLightStop:
       self.reset()
     self.state = out["state"]
     return out
+
+
+class TrafficLightGate:
+  """Single route from detection to a brake speed cap.
+
+  Separation invariant: ``v_cap_ms`` in the result is taken only
+  from the real TrafficLightStop, and the real control is only fed
+  (enabled=True) when ``stop_enabled`` is True.  With log-only ON
+  and stop OFF the real control is reset every cycle and the cap
+  is structurally None, no matter what the detection says.
+
+  The shadow control runs only when ``log_enabled`` is True.  It
+  simulates an engaged cruise (gas/long inputs forced to the
+  engaged state) so that would-have-braked events are countable
+  even during manual driving; the driver's actual gas/brake/long
+  state is recorded in the log record for disambiguation.  The
+  shadow cap is returned as ``shadow_v_cap_ms`` for logging only
+  and must never be applied to the planner target.
+  """
+
+  def __init__(self):
+    self._real = TrafficLightStop()
+    self._shadow = TrafficLightStop()
+
+  def reset(self) -> None:
+    self._real.reset()
+    self._shadow.reset()
+
+  def update(self, *, color=None, color_confidence=None,
+             stop_line_distance_m=None, stop_line_confidence=None,
+             detection_age_s=0.0, v_ego_ms=0.0, gas_pressed: bool = False,
+             brake_pressed: bool = False, long_enabled: bool = True,
+             long_override: bool = False, log_enabled: bool = False,
+             stop_enabled: bool = False, now: float = 0.0,
+             timestamp: float | None = None) -> dict:
+    det = dict(color=color, color_confidence=color_confidence,
+               stop_line_distance_m=stop_line_distance_m,
+               stop_line_confidence=stop_line_confidence,
+               detection_age_s=detection_age_s, v_ego_ms=v_ego_ms,
+               now=now)
+
+    if stop_enabled:
+      real = self._real.update(gas_pressed=gas_pressed,
+                               long_enabled=long_enabled,
+                               long_override=long_override,
+                               enabled=True, **det)
+      v_cap_ms = real["v_cap_ms"]
+      state = real["state"]
+    else:
+      # Brake path disconnected: never fed, never emits a cap.
+      self._real.reset()
+      v_cap_ms = None
+      state = "idle"
+
+    shadow_state = "idle"
+    shadow_v_cap_ms = None
+    record = None
+    if log_enabled:
+      shadow = self._shadow.update(gas_pressed=False, long_enabled=True,
+                                   long_override=False, enabled=True, **det)
+      shadow_state = shadow["state"]
+      shadow_v_cap_ms = shadow["v_cap_ms"]
+      record = {
+        "timestamp": time.time() if timestamp is None else timestamp,
+        "color": color,
+        "color_confidence": _finite(color_confidence),
+        "stop_line_distance_m": _finite(stop_line_distance_m),
+        "stop_line_confidence": _finite(stop_line_confidence),
+        "detection_age_s": _finite(detection_age_s),
+        "v_ego_ms": _finite(v_ego_ms),
+        "shadow_state": shadow_state,
+        "shadow_v_cap_ms": shadow_v_cap_ms,
+        "log_enabled": True,
+        "stop_enabled": bool(stop_enabled),
+        "gas_pressed": bool(gas_pressed),
+        "brake_pressed": bool(brake_pressed),
+        "long_enabled": bool(long_enabled),
+        "long_override": bool(long_override),
+      }
+    else:
+      self._shadow.reset()
+
+    return {"state": state, "v_cap_ms": v_cap_ms,
+            "shadow_state": shadow_state,
+            "shadow_v_cap_ms": shadow_v_cap_ms,
+            "log_record": record}
+
+
+class TrafficLightLogWriter:
+  """Append shadow log records as JSON lines, throttled.
+
+  Writes on shadow-state change or at most once per
+  ``min_interval_s`` (procedure: state change + 1 s cadence).
+  Fail-silent: any I/O error drops the record; logging must never
+  disturb driving.  Rotates once past ``max_bytes`` (single .1
+  backup) so the log cannot fill the device.
+  """
+
+  def __init__(self, path=TRAFFIC_LOG_PATH,
+               min_interval_s=TRAFFIC_LOG_MIN_INTERVAL_S,
+               max_bytes=TRAFFIC_LOG_MAX_BYTES):
+    self.path = path
+    self.min_interval_s = float(min_interval_s)
+    self.max_bytes = int(max_bytes)
+    self._last_write_s = None
+    self._last_state = None
+
+  def write(self, record, now: float | None = None) -> bool:
+    """Return True iff the record was written."""
+    if not record:
+      return False
+    if now is None:
+      now = time.monotonic()
+    state = record.get("shadow_state")
+    due = (self._last_write_s is None
+           or state != self._last_state
+           or now - self._last_write_s >= self.min_interval_s)
+    if not due:
+      return False
+    try:
+      os.makedirs(os.path.dirname(self.path), exist_ok=True)
+      try:
+        if os.path.getsize(self.path) >= self.max_bytes:
+          os.replace(self.path, self.path + ".1")
+      except OSError:
+        pass
+      with open(self.path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except (OSError, TypeError, ValueError):
+      return False
+    self._last_write_s = now
+    self._last_state = state
+    return True

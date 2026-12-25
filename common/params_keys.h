@@ -227,6 +227,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // FalconPilot traffic-light stop at stop line; default OFF until a
     // camera detector exists and is verified on device
     {"FalconTrafficLightStopEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // FalconPilot traffic-light log-only validation: detector +
+    // shadow control + log file, never brakes.  Default OFF.
+    {"FalconTrafficLightLogEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
 
     // Backup Manager params
     {"BackupManager_CreateBackup", {PERSISTENT, BOOL}},

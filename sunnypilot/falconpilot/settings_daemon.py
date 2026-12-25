@@ -26,6 +26,7 @@ ALLOWED = {
   "steeringWarning": ("bool", None, None, None),
   "experimentalMode": ("bool", None, None, "ExperimentalMode"),
   "trafficLightStop": ("bool", None, None, "FalconTrafficLightStopEnabled"),
+  "trafficLightLog": ("bool", None, None, "FalconTrafficLightLogEnabled"),
   "trafficLightSound": ("bool", None, None, None),
   "stopSign": ("bool", None, None, None),
   "narrowRoadWarning": ("bool", None, None, None),

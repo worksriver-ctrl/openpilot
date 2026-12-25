@@ -17,7 +17,8 @@ from openpilot.sunnypilot.falconpilot.speed_policy import (PARAM_RESIDENTIAL_30,
                                                              TurnSlowdown, clamp_turn_speed_kph, residential_cap_ms)
 from openpilot.sunnypilot.falconpilot.hill_hold import HillHold
 from openpilot.sunnypilot.falconpilot.traffic_detector import load_detection
-from openpilot.sunnypilot.falconpilot.traffic_light import PARAM_TRAFFIC_LIGHT_STOP, TrafficLightStop
+from openpilot.sunnypilot.falconpilot.traffic_light import (PARAM_TRAFFIC_LIGHT_LOG, PARAM_TRAFFIC_LIGHT_STOP,
+                                                               TrafficLightGate, TrafficLightLogWriter)
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.dec.dec import DynamicExperimentalController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
@@ -57,8 +58,10 @@ class LongitudinalPlannerSP:
     self._turn_speed_kph = TURN_SPEED_DEFAULT_KPH
     self._turn_slowdown = TurnSlowdown()
     self._hill_hold = HillHold()
-    self._traffic_light_stop = TrafficLightStop()
+    self._traffic_light_gate = TrafficLightGate()
+    self._traffic_light_log_writer = TrafficLightLogWriter()
     self._traffic_light_stop_enabled = False
+    self._traffic_light_log_enabled = False
 
   def _refresh_falcon_caps(self) -> None:
     now = time.monotonic()
@@ -76,6 +79,9 @@ class LongitudinalPlannerSP:
     # Default OFF: detector exists but is unverified on device.
     self._traffic_light_stop_enabled = falcon_get_bool(
       self._falcon_params, PARAM_TRAFFIC_LIGHT_STOP, default=False)
+    # Log-only validation, default OFF; can never brake (gate).
+    self._traffic_light_log_enabled = falcon_get_bool(
+      self._falcon_params, PARAM_TRAFFIC_LIGHT_LOG, default=False)
 
   def is_e2e(self, sm: messaging.SubMaster) -> bool:
     experimental_mode = sm['selfdriveState'].experimentalMode
@@ -161,29 +167,39 @@ class LongitudinalPlannerSP:
       if hill["v_cap_ms"] is not None:
         self.output_v_target = min(self.output_v_target, hill["v_cap_ms"])
         self.output_a_target = min(self.output_a_target, 0.0)
-      # FalconPilot traffic-light stop: stop at the white stop line
-      # on camera-confirmed red, never by distance to the light and
-      # never from map alone.  Detection comes from the classical-CV
-      # detector daemon (file IPC, validated + age-checked on load;
-      # stale/invalid data feeds None and cannot brake).  Toggle
-      # defaults OFF until verified on device.
-      det = load_detection() if self._traffic_light_stop_enabled else {}
-      tl = self._traffic_light_stop.update(
-        color=det.get("color"), color_confidence=det.get("color_confidence"),
-        stop_line_distance_m=det.get("stop_line_distance_m"),
-        stop_line_confidence=det.get("stop_line_confidence"),
-        detection_age_s=det.get("detection_age_s") or 0.0,
-        v_ego_ms=CS.vEgo, gas_pressed=CS.gasPressed,
-        long_enabled=long_enabled, long_override=long_override,
-        enabled=self._traffic_light_stop_enabled,
-        now=time.monotonic())
-      if tl["v_cap_ms"] is not None:
-        self.output_v_target = min(self.output_v_target, tl["v_cap_ms"])
     else:
       self._speed_limit_link.reset()
       self._turn_slowdown.reset()
       self._hill_hold.reset()
-      self._traffic_light_stop.reset()
+    # FalconPilot traffic-light stop / log-only validation.  Stop at
+    # the white stop line on camera-confirmed red, never by distance
+    # to the light and never from map alone.  Detection comes from
+    # the classical-CV detector daemon (file IPC, validated +
+    # age-checked on load; stale/invalid data feeds None and cannot
+    # brake).  Both toggles default OFF until verified on device.
+    # The gate is the only route to a cap: with log-only ON and stop
+    # OFF it structurally returns v_cap_ms=None and only records the
+    # shadow (would-have-braked) state.  It runs outside the
+    # long_enabled block so log-only validation also records during
+    # manual driving; a real cap still requires stop ON plus the
+    # usual long/gas/override conditions inside the gate.
+    det = load_detection() if (self._traffic_light_stop_enabled
+                               or self._traffic_light_log_enabled) else {}
+    tl = self._traffic_light_gate.update(
+      color=det.get("color"), color_confidence=det.get("color_confidence"),
+      stop_line_distance_m=det.get("stop_line_distance_m"),
+      stop_line_confidence=det.get("stop_line_confidence"),
+      detection_age_s=det.get("detection_age_s") or 0.0,
+      v_ego_ms=CS.vEgo, gas_pressed=CS.gasPressed,
+      brake_pressed=CS.brakePressed,
+      long_enabled=long_enabled, long_override=long_override,
+      log_enabled=self._traffic_light_log_enabled,
+      stop_enabled=self._traffic_light_stop_enabled,
+      now=time.monotonic())
+    if tl["v_cap_ms"] is not None:
+      self.output_v_target = min(self.output_v_target, tl["v_cap_ms"])
+    if tl["log_record"] is not None:
+      self._traffic_light_log_writer.write(tl["log_record"])
     return self.output_v_target, self.output_a_target
 
   def update(self, sm: messaging.SubMaster) -> None:
