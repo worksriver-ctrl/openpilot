@@ -66,6 +66,16 @@ def validate(values):
 def param_name(key):
   return ALLOWED[key][3] or f"FalconApp_{key}"
 
+def language_code_for(japanese_ui):
+  """アプリ「日本語表示」→ 本体 LanguageSetting のコード。"""
+  return "ja" if japanese_ui else "en"
+
+def japanese_ui_from_code(code):
+  """LanguageSetting の保存値 → アプリ表示。ja 以外は英語表示扱い。"""
+  if isinstance(code, bytes):
+    code = code.decode("utf-8", "ignore")
+  return str(code or "").removeprefix("main_") == "ja"
+
 def is_onroad(params):
   """走行中判定。読めない場合は走行中とみなす（fail-closedで保留）。"""
   try:
@@ -119,6 +129,13 @@ def apply_settings(params, values):
   from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import (
     get_bool, get_int, _read_fallback, _write_fallback)
   def read(key):
+    if key == "japaneseUi":
+      # LanguageSetting（文字列）へ配線。未設定は英語表示として扱い、
+      # 旧値不明で全体を中止しない（既定 ja のParamだが保存値優先）。
+      try:
+        return japanese_ui_from_code(params.get("LanguageSetting"))
+      except Exception:
+        return False
     name = param_name(key)
     if ALLOWED[key][0] == "bool":
       v = get_bool(params, name, default=None)
@@ -126,6 +143,15 @@ def apply_settings(params, values):
     v = get_int(params, name, default=None)
     return _MISSING if v is None else v
   def write(key, stored):
+    if key == "japaneseUi":
+      # フォールバック書込みでは言語は変わらないため、成功扱いにしない。
+      # 読み戻し一致まで確認して初めて成功。反映はUI再起動後。
+      code = language_code_for(stored)
+      try:
+        params.put("LanguageSetting", code, block=True)
+        return japanese_ui_from_code(params.get("LanguageSetting")) is stored
+      except Exception:
+        return False
     name = param_name(key)
     ok = False
     try:

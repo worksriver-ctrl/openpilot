@@ -1,7 +1,8 @@
 """設定同期の反例テスト（机上のみ）。python3 test_settings_sync.py"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from settings_daemon import apply_with_io, should_apply, validate, _MISSING
+from settings_daemon import (apply_with_io, japanese_ui_from_code,
+  language_code_for, should_apply, validate, _MISSING)
 from settings_chime import chime_kind, format_request, parse_request, should_chime
 
 def fake_io(initial, fail_keys=()):
@@ -68,7 +69,34 @@ def main():
   # 9 信号ログ既定OFF相当: 空・異常値は適用しない
   assert validate({}) is None
   assert validate({"trafficLightLog": 1}) is None
-  print("test_settings_sync: 9/9 PASS")
+  # 10 日本語表示は LanguageSetting へ配線（ja/en、main_接頭辞・未設定は英語扱い）
+  assert language_code_for(True) == "ja"
+  assert language_code_for(False) == "en"
+  assert japanese_ui_from_code("ja") is True
+  assert japanese_ui_from_code("main_ja") is True
+  assert japanese_ui_from_code(b"ja") is True
+  assert japanese_ui_from_code("en") is False
+  assert japanese_ui_from_code(None) is False
+  assert japanese_ui_from_code("bogus") is False
+  assert validate({"japaneseUi": True}) == {"japaneseUi": True}
+  assert validate({"japaneseUi": 1}) is None
+  # 11 訳文の豆腐なし＋警告文が翻訳経路を通る（ファイルがある環境のみ）
+  import ast, re
+  root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+  po = os.path.join(root, "selfdrive/ui/translations/app_ja.po")
+  fnt = os.path.join(root, "selfdrive/assets/fonts/unifont.fnt")
+  renderer = os.path.join(root, "selfdrive/ui/onroad/alert_renderer.py")
+  if os.path.exists(po) and os.path.exists(fnt):
+    glyphs = {int(m.group(1)) for m in
+              (re.match(r"char id=(\d+)", ln) for ln in open(fnt)) if m}
+    for ln in open(po, encoding="utf-8"):
+      if ln.startswith("msgstr "):
+        for c in ast.literal_eval(ln[7:].strip()):
+          assert ord(c) < 128 or ord(c) in glyphs, f"tofu glyph: {c!r}"
+  if os.path.exists(renderer):
+    src = open(renderer, encoding="utf-8").read()
+    assert "tr(ss.alertText1)" in src and "tr(ss.alertText2)" in src
+  print("test_settings_sync: 11/11 PASS")
 
 if __name__ == "__main__":
   main()
