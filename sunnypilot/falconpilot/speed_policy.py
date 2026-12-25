@@ -36,9 +36,17 @@ This link instead works as follows:
   (``GENTLE_ACCEL_MS2``, tapering near the limit) up to the limit, even
   if the limit rises above the original set speed.
 - A deliberately lower set speed (below the limit) is never raised:
-  the link only caps the target at the limit, downward only.  Lowering
-  the set speed below the limit while following cancels following
-  immediately and the new set speed is respected.
+  the link only caps the target at the limit, downward only.  Any
+  lowering of the set speed (even a single 1 km/h step) while
+  following or while following intent is remembered cancels following
+  immediately, and the lowered set speed stays a hard ceiling until
+  the driver raises the set speed again -- it is never crept back
+  above just because it is still within the follow tolerance.
+- The map-limit fallback (resolved/sign limit invalid) can be wrong
+  (stale or mis-registered).  Before the target first rises toward a
+  map-fallback limit, that fact is recorded via the ``warn`` callback
+  (once per map limit value), so a later log review can tell a
+  map-driven rise from a sign-driven one.
 - Lower targets from a lead car, curve control, the residential cap,
   or any other source always win, and the ramp is pulled down to them
   so resuming afterwards is gentle instead of a jump.
@@ -212,15 +220,24 @@ class SpeedLimitLink:
     self._intent_limit_ms = None
     self._prev_limit_ms = None
     self._prev_limit_at = None
+    # Hard ceiling from a deliberate set-speed lowering (even 1 km/h);
+    # cleared only when the driver raises the set speed again.
+    self._deliberate_cap_ms = None
+    self._held_limit_source = None
+    # Map-fallback limit value already recorded before rising toward it.
+    self._map_rise_logged_ms = None
 
   def update(self, *, v_cruise_ms: float, other_cap_ms: float, v_ego_ms: float,
              long_enabled: bool, long_override: bool, enabled: bool,
-             resolved_limit_ms=None, map_limit_ms=None, now: float) -> tuple[float, float | None]:
+             resolved_limit_ms=None, map_limit_ms=None, now: float,
+             warn=None) -> tuple[float, float | None]:
     """other_cap_ms: lowest target from lead/curve/residential/etc.
 
     Use a large value (e.g. V_CRUISE_UNSET) when nothing else constrains.
     The driver set speed is passed separately as v_cruise_ms so the link
     can tell deliberate low set speeds from limit-following intent.
+    ``warn(message)`` records a rise toward a map-fallback limit before
+    it happens; logging failures never affect control.
     """
     v_cruise = _finite(v_cruise_ms)
     v_ego = _finite(v_ego_ms, 0.0)
@@ -237,19 +254,28 @@ class SpeedLimitLink:
     self._prev_now = now
 
     limit = _plausible_limit_ms(resolved_limit_ms)
+    limit_source = "resolved" if limit is not None else None
     if limit is None:
       # Map-limit fallback when the resolved (sign/car) limit is invalid.
       limit = _plausible_limit_ms(map_limit_ms)
+      limit_source = "map" if limit is not None else None
     if limit is not None:
       self._held_limit_ms = limit
       self._held_limit_until = now + LIMIT_HOLD_S
+      self._held_limit_source = limit_source
     elif self.following and self._held_limit_ms is not None and now <= self._held_limit_until:
       limit = self._held_limit_ms  # bridge flicker while following
+      limit_source = self._held_limit_source
     elif self.following:
       # Limit gone for good: stop following, set speed governs again.
       self.following = False
       self._ramp_ms = None
       self._held_limit_ms = None
+      self._held_limit_source = None
+    if limit_source != "map":
+      # A resolved limit (or none) ends the map-fallback episode, so a
+      # later map-driven rise is recorded again.
+      self._map_rise_logged_ms = None
 
     if self.following and limit is not None:
       self._intent_until = now + INTENT_MEMORY_S
@@ -267,28 +293,28 @@ class SpeedLimitLink:
       self._prev_limit_ms = limit
       self._prev_limit_at = now
 
-    # Driver lowered the set speed below the limit: deliberate intent,
-    # cancel following at once and respect the new set speed.
-    if (self.following and limit is not None and self._prev_v_cruise_ms is not None
-        and v_cruise < self._prev_v_cruise_ms - 0.5 * KPH_TO_MS
-        and v_cruise < limit - FOLLOW_TOLERANCE_MS):
+    # Any deliberate lowering of the set speed -- even a single
+    # 1 km/h step, even while it stays within FOLLOW_TOLERANCE_MS of
+    # the limit, even while no limit is currently resolved -- is
+    # deliberate low-speed intent: cancel following and remembered
+    # intent at once, and keep the lowered set speed as a hard
+    # ceiling.  Without the ceiling, 50 -> 49 at a 50 limit would
+    # re-enter following next cycle (49 is within tolerance) and
+    # creep back to 50 against the driver's action.
+    if (self._prev_v_cruise_ms is not None
+        and v_cruise < self._prev_v_cruise_ms - 0.5 * KPH_TO_MS):
+      self._deliberate_cap_ms = v_cruise
       self.following = False
       self._ramp_ms = None
       self._intent_until = None
       self._intent_limit_ms = None
       intent_valid = False
-    # Lowering the set speed also cancels remembered intent at once,
-    # even while no limit is currently resolved.
-    if (intent_valid and self._prev_v_cruise_ms is not None
-        and v_cruise < self._prev_v_cruise_ms - 0.5 * KPH_TO_MS
-        and self._intent_limit_ms is not None
-        and v_cruise < self._intent_limit_ms - FOLLOW_TOLERANCE_MS):
-      self.following = False
-      self._ramp_ms = None
-      self._intent_until = None
-      self._intent_limit_ms = None
-      intent_valid = False
+    elif (self._deliberate_cap_ms is not None
+          and v_cruise > self._deliberate_cap_ms + 0.5 * KPH_TO_MS):
+      # Driver raised the set speed again: the ceiling is theirs to lift.
+      self._deliberate_cap_ms = None
     self._prev_v_cruise_ms = v_cruise
+    deliberate_cap = self._deliberate_cap_ms if self._deliberate_cap_ms is not None else math.inf
 
     if not self.following:
       if limit is not None and (v_cruise >= limit - FOLLOW_TOLERANCE_MS
@@ -301,11 +327,28 @@ class SpeedLimitLink:
       else:
         # Deliberately low set speed (or no limit): cap downward only.
         cap = v_cruise if limit is None else min(v_cruise, limit)
-        return min(cap, other_cap), None
+        return min(cap, other_cap, deliberate_cap), None
 
-    desired = limit  # following implies a (possibly held) limit
+    # Following implies a (possibly held) limit; a deliberate-lowering
+    # ceiling still wins over it, so the target can never creep above
+    # the lowered set speed even if the limit later rises.
+    desired = min(limit, deliberate_cap)
     if self._ramp_ms is None:
       self._ramp_ms = min(desired, max(v_ego, 0.0))
+    # Record a map-fallback rise before it happens: the map limit may
+    # be stale or mis-registered and there is no sign limit to check
+    # it against, so the log must show the rise was map-driven.
+    # Once per map limit value; a resolved limit re-arms the record.
+    if (limit_source == "map" and desired > self._ramp_ms + 0.1
+        and self._map_rise_logged_ms != limit):
+      self._map_rise_logged_ms = limit
+      if warn is not None:
+        try:
+          warn("FalconPilot speed-limit link: rising toward map-fallback "
+               f"limit {limit / KPH_TO_MS:.0f} km/h (resolved limit invalid, "
+               f"set speed {v_cruise / KPH_TO_MS:.0f} km/h); map limit may be wrong")
+        except Exception:
+          pass  # logging must never affect control
     if desired < self._ramp_ms:
       self._ramp_ms = desired  # limit decrease: cap immediately
     elif desired > self._ramp_ms:
@@ -322,7 +365,7 @@ class SpeedLimitLink:
     accel_cap = None
     if self._ramp_ms < desired - 0.1 or v_ego < self._ramp_ms - 0.5:
       accel_cap = GENTLE_ACCEL_CAP_MS2
-    return min(self._ramp_ms, other_cap), accel_cap
+    return min(self._ramp_ms, other_cap, deliberate_cap), accel_cap
 
 
 class TurnSlowdown:

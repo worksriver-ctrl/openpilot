@@ -11,6 +11,7 @@ from cereal import messaging, custom
 from opendbc.car import structs
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool as falcon_get_bool, get_int as falcon_get_int
 from openpilot.sunnypilot.falconpilot.speed_policy import (PARAM_RESIDENTIAL_30, PARAM_RESIDENTIAL_SPEED_KPH, PARAM_SPEED_LIMIT_LINK, PARAM_TURN_SLOWDOWN,
                                                              PARAM_TURN_SPEED_KPH, TURN_SPEED_DEFAULT_KPH, SpeedLimitLink,
@@ -143,6 +144,8 @@ class LongitudinalPlannerSP:
         resolved_limit_ms=self.resolver.speed_limit if self.resolver.speed_limit_valid else None,
         map_limit_ms=map_data.speedLimit if map_data.speedLimitValid else None,
         now=time.monotonic(),
+        # Record map-fallback rises before they happen (map may be wrong).
+        warn=cloudlog.warning,
       )
       if accel_cap is not None:
         self.output_a_target = min(self.output_a_target, accel_cap)
