@@ -87,6 +87,8 @@ class Soundd(QuietMode):
     self.ramp_start_time = 0.
 
     self.selfdrive_timeout_alert = False
+    self._falcon_chime_revision = None
+    self._falcon_lead_chime = None
 
     self.spl_filter_weighted = FirstOrderFilter(0, 2.5, FILTER_DT, initialized=False)
 
@@ -151,6 +153,47 @@ class Soundd(QuietMode):
       self.update_alert(AudibleAlert.none)
       self.selfdrive_timeout_alert = False
 
+  def check_falcon_settings_chime(self):
+    # FalconPilot: アプリ設定が本体へ反映されたら確認音を1回鳴らす。
+    # 警告等が鳴っている間は鳴らさない（警告優先）。失敗しても止めない。
+    try:
+      from openpilot.sunnypilot.falconpilot.settings_chime import (
+        parse_request, read_request, should_chime)
+      content = read_request(self.params)
+      if not should_chime(self._falcon_chime_revision, content):
+        return
+      self._falcon_chime_revision = parse_request(content)[0]
+      if self.current_alert == AudibleAlert.none and self.should_play_sound(AudibleAlertSP.promptSingleHigh):
+        self.current_alert = AudibleAlertSP.promptSingleHigh
+        self.current_sound_frame = 0
+    except Exception:
+      pass
+
+  def check_falcon_lead_chime(self, sm):
+    # FalconPilot: 停止・低速の前方車を認識したら低い確認音を1回鳴らす
+    # （設定変更音 promptSingleHigh と区別）。警告等が鳴っている間は
+    # 鳴らさない（警告優先）。失敗しても警告音処理を止めない。
+    try:
+      from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool
+      from openpilot.sunnypilot.falconpilot.lead_chime import PARAM_LEAD_CHIME, LeadChime
+      if not get_bool(self.params, PARAM_LEAD_CHIME, default=True):
+        self._falcon_lead_chime = None
+        return
+      if self._falcon_lead_chime is None:
+        self._falcon_lead_chime = LeadChime()
+      lead = sm['radarState'].leadOne
+      should = self._falcon_lead_chime.update(
+        time.monotonic(),
+        enabled=bool(sm['selfdriveState'].enabled),
+        status=bool(lead.status),
+        d_rel_m=lead.dRel, y_rel_m=lead.yRel, v_lead_ms=lead.vLead,
+        v_ego_ms=sm['carState'].vEgo)
+      if should and self.current_alert == AudibleAlert.none and self.should_play_sound(AudibleAlertSP.promptSingleLow):
+        self.current_alert = AudibleAlertSP.promptSingleLow
+        self.current_sound_frame = 0
+    except Exception:
+      pass
+
   def calculate_volume(self, weighted_db):
     volume = ((weighted_db - AMBIENT_DB) / DB_SCALE) * (MAX_VOLUME - MIN_VOLUME) + MIN_VOLUME
     return math.pow(VOLUME_BASE, (np.clip(volume, MIN_VOLUME, MAX_VOLUME) - 1))
@@ -166,7 +209,7 @@ class Soundd(QuietMode):
     # sounddevice must be imported after forking processes
     import sounddevice as sd
 
-    sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'soundPressure'])
+    sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'soundPressure', 'radarState', 'carState'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)
@@ -183,6 +226,8 @@ class Soundd(QuietMode):
           self.current_volume = self.calculate_volume(float(self.spl_filter_weighted.x))
 
         self.get_audible_alert(sm)
+        self.check_falcon_settings_chime()
+        self.check_falcon_lead_chime(sm)
 
         # Ramp up immediate warning sound over 4s
         if self.current_alert == AudibleAlert.warningImmediate:

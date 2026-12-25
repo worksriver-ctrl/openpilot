@@ -134,6 +134,11 @@ def main():
               {"deviceId": device_id, "revision": revision, "readback": readback},
               signer(claims))
             if s2 == 200:
+              if last_revision != -1:
+                # アプリで変更され本体へ反映できた合図に音を鳴らす。
+                # 起動直後の初回同期では鳴らさない。
+                from openpilot.sunnypilot.falconpilot.settings_chime import request_chime
+                request_chime(params, revision)
               last_revision = revision
     except Exception:
       pass  # 異常時は止める（適用しない・再試行のみ）
