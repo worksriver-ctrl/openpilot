@@ -1,7 +1,7 @@
 """設定同期の反例テスト（机上のみ）。python3 test_settings_sync.py"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from settings_daemon import apply_with_io, should_apply, _MISSING
+from settings_daemon import apply_with_io, should_apply, validate, _MISSING
 from settings_chime import chime_kind, format_request, parse_request, should_chime
 
 def fake_io(initial, fail_keys=()):
@@ -49,7 +49,26 @@ def main():
   assert parse_request(format_request(7, now=100, kind="fail")) == (7, 100)
   assert should_chime(None, format_request(7, now=100, kind="fail"), now=105)
   assert not should_chime(None, format_request(7, now=100, kind="fail"), now=200)
-  print("test_settings_sync: 6/6 PASS")
+  # 7 信号ログのみ有効化でブレーキ側は有効にならない（制動漏れなし）
+  store, read, write = fake_io(
+    {"trafficLightLog": False, "trafficLightStop": False})
+  rb = apply_with_io({"trafficLightLog": True}, read, write)
+  assert rb == {"trafficLightLog": True}
+  assert store == {"trafficLightLog": True, "trafficLightStop": False}, store
+  # 8 旧desiredの trafficLightStop:true は強制OFF（ログと独立）
+  assert validate({"trafficLightStop": True}) == {"trafficLightStop": False}
+  assert validate({"trafficLightLog": True, "trafficLightStop": True}) == {
+    "trafficLightLog": True, "trafficLightStop": False}
+  store, read, write = fake_io(
+    {"trafficLightLog": False, "trafficLightStop": True})
+  rb = apply_with_io({"trafficLightLog": True, "trafficLightStop": True},
+                     read, write)
+  assert rb == {"trafficLightLog": True, "trafficLightStop": False}
+  assert store == {"trafficLightLog": True, "trafficLightStop": False}, store
+  # 9 信号ログ既定OFF相当: 空・異常値は適用しない
+  assert validate({}) is None
+  assert validate({"trafficLightLog": 1}) is None
+  print("test_settings_sync: 9/9 PASS")
 
 if __name__ == "__main__":
   main()

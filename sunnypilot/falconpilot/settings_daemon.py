@@ -55,6 +55,11 @@ def validate(values):
     elif not isinstance(v, int) or isinstance(v, bool) or v < spec[1] or v > spec[2]:
       return None
     out[k] = v
+  # 信号ブレーキは設定同期から有効化できない（ログ専用検証期間）。
+  # 旧desiredに trafficLightStop:true が残っていても強制OFFで適用し、
+  # 読み戻しもOFFで返す。ログ（trafficLightLog）とは独立。
+  if out.get("trafficLightStop") is True:
+    out["trafficLightStop"] = False
   return out
 
 def param_name(key):
