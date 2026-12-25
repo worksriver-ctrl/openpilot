@@ -158,13 +158,23 @@ class Soundd(QuietMode):
     # 警告等が鳴っている間は鳴らさない（警告優先）。失敗しても止めない。
     try:
       from openpilot.sunnypilot.falconpilot.settings_chime import (
-        parse_request, read_request, should_chime)
+        chime_kind, parse_request, read_request, should_chime)
       content = read_request(self.params)
-      if not should_chime(self._falcon_chime_revision, content):
+      parsed = parse_request(content)
+      if parsed is None:
         return
-      self._falcon_chime_revision = parse_request(content)[0]
-      if self.current_alert == AudibleAlert.none and self.should_play_sound(AudibleAlertSP.promptSingleHigh):
-        self.current_alert = AudibleAlertSP.promptSingleHigh
+      # (revision, kind) 単位で単回。失敗音の後に成功音も鳴らせる。
+      key = (parsed[0], chime_kind(content))
+      if self._falcon_chime_revision == key:
+        return
+      if not should_chime(None, content):  # 鮮度チェックのみ
+        return
+      self._falcon_chime_revision = key
+      # 成功は高い音、失敗・保留は低い音で区別する
+      alert = (AudibleAlertSP.promptSingleLow if chime_kind(content) == "fail"
+               else AudibleAlertSP.promptSingleHigh)
+      if self.current_alert == AudibleAlert.none and self.should_play_sound(alert):
+        self.current_alert = alert
         self.current_sound_frame = 0
     except Exception:
       pass

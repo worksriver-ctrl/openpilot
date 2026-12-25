@@ -14,16 +14,28 @@ CHIME_KEY = "settings_chime"  # fallback file: falconpilot_settings_chime
 FRESH_S = 10.0
 
 
-def format_request(revision, now=None):
-  return f"{int(revision)} {int(time.time() if now is None else now)}"
+def format_request(revision, now=None, kind="ok"):
+  kind = "fail" if kind == "fail" else "ok"
+  return f"{int(revision)} {int(time.time() if now is None else now)} {kind}"
 
 
 def parse_request(content):
   try:
-    rev_s, ts_s = str(content).strip().split()
-    return int(rev_s), int(ts_s)
+    parts = str(content).strip().split()
+    if len(parts) == 2:  # 旧形式は成功音
+      return int(parts[0]), int(parts[1])
+    if len(parts) == 3 and parts[2] in ("ok", "fail"):
+      return int(parts[0]), int(parts[1])
+    return None
   except Exception:
     return None
+
+def chime_kind(content):
+  """成功は "ok"（高い音）、失敗・保留は "fail"（低い音）。壊れた要求は None。"""
+  if parse_request(content) is None:
+    return None
+  parts = str(content).strip().split()
+  return parts[2] if len(parts) == 3 else "ok"
 
 
 def should_chime(last_revision, content, now=None):
@@ -38,11 +50,11 @@ def should_chime(last_revision, content, now=None):
   return 0 <= now - ts <= FRESH_S
 
 
-def request_chime(params, revision):
+def request_chime(params, revision, kind="ok"):
   """反映成功後に呼ぶ。失敗しても設定反映自体は止めない。"""
   try:
     from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import _write_fallback
-    return bool(_write_fallback(params, CHIME_KEY, format_request(revision)))
+    return bool(_write_fallback(params, CHIME_KEY, format_request(revision, kind=kind)))
   except Exception:
     return False
 

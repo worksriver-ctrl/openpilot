@@ -60,17 +60,67 @@ def validate(values):
 def param_name(key):
   return ALLOWED[key][3] or f"FalconApp_{key}"
 
-def apply_settings(params, values):
-  """書いて読み戻す。1件でも不一致なら全体を不一致として返す。"""
-  from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import (
-    get_bool, get_int, _write_fallback)
+def is_onroad(params):
+  """走行中判定。読めない場合は走行中とみなす（fail-closedで保留）。"""
+  try:
+    return bool(params.get_bool("IsOnroad"))
+  except Exception:
+    return True
+
+def should_apply(onroad):
+  """走行中は適用しない。停車後に次回ポーリングで適用される。"""
+  return not onroad
+
+_MISSING = object()
+
+def apply_with_io(values, read, write):
+  """read(key)->保存値 or _MISSING、write(key,保存値)->読み戻し一致bool。
+
+  途中で失敗したら書込み済みキーを旧値へロールバックし None を返す。
+  部分適用状態を残さない。旧値が無いキーはロールバック不能として
+  その旨を記録できないため、書込み前に全旧値を読む（読めなければ中止）。
+  """
   values = validate(values)
   if values is None:
     return None
-  readback = {}
-  for key, v in values.items():
+  stored = {k: ((not v) if k in INVERTED else v) for k, v in values.items()}
+  old = {}
+  for key in stored:
+    try:
+      old[key] = read(key)
+    except Exception:
+      return None
+    if old[key] is _MISSING:
+      return None
+  written = []
+  for key, v in stored.items():
+    try:
+      ok = bool(write(key, v))
+    except Exception:
+      ok = False
+    if not ok:
+      for done in reversed(written):
+        try:
+          write(done, old[done])
+        except Exception:
+          pass
+      return None
+    written.append(key)
+  return dict(values)
+
+def apply_settings(params, values):
+  """書いて読み戻す。失敗時はロールバックして None。"""
+  from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import (
+    get_bool, get_int, _read_fallback, _write_fallback)
+  def read(key):
     name = param_name(key)
-    stored = (not v) if key in INVERTED else v
+    if ALLOWED[key][0] == "bool":
+      v = get_bool(params, name, default=None)
+      return _MISSING if v is None else v
+    v = get_int(params, name, default=None)
+    return _MISSING if v is None else v
+  def write(key, stored):
+    name = param_name(key)
     ok = False
     try:
       if isinstance(stored, bool):
@@ -82,13 +132,11 @@ def apply_settings(params, values):
     except Exception:
       ok = False
     if not ok:
-      # プリビルド params_pyx 未登録キー: フォールバックファイルへ
       text = ("1" if stored else "0") if isinstance(stored, bool) else str(stored)
-      ok = _write_fallback(params, name, text)
-    if not ok:
-      return None
-    readback[key] = v
-  return readback
+      # フォールバックも書いて読み戻して初めて成功とする
+      ok = _write_fallback(params, name, text) and _read_fallback(params, name) == text
+    return ok
+  return apply_with_io(values, read, write)
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
   def redirect_request(self, *a):
@@ -111,6 +159,7 @@ def main():
   from openpilot.sunnypilot.falconpilot.falconpilot_pairing.wiring import make_signer
   params = Params()
   last_revision = -1
+  last_failed_revision = None
   while True:
     try:
       device_id = params.get("SunnylinkDongleId")
@@ -126,7 +175,20 @@ def main():
         revision = data.get("revision")
         desired = data.get("desired") or {}
         if isinstance(revision, int) and revision != last_revision and desired:
+          if not should_apply(is_onroad(params)):
+            # 走行中は保留。停車後のポーリングで適用される。
+            # 保留は revision ごとに1回だけ低い音で知らせる。
+            if last_failed_revision != revision and last_revision != -1:
+              from openpilot.sunnypilot.falconpilot.settings_chime import request_chime
+              request_chime(params, revision, kind="fail")
+              last_failed_revision = revision
+            time.sleep(POLL_S); continue
           readback = apply_settings(params, desired)
+          if readback is None and last_failed_revision != revision and last_revision != -1:
+            # 適用失敗は revision ごとに1回だけ低い音で知らせる（再試行は継続）
+            from openpilot.sunnypilot.falconpilot.settings_chime import request_chime
+            request_chime(params, revision, kind="fail")
+            last_failed_revision = revision
           if readback is not None and readback == validate(desired):
             now = int(time.time())
             claims = {**claims, "iat": now, "exp": now + 120}
