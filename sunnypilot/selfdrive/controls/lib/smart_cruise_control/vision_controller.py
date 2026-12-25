@@ -81,7 +81,7 @@ class SmartCruiseControlVision:
       self.enabled = self.params.get_bool("SmartCruiseControlVision")
       try:
         from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_int as _falcon_get_int
-      self.curve_offset_kph = clamp_curve_offset_kph(_falcon_get_int(self.params, "FalconCurveSpeedOffsetKph", default=-5))
+        self.curve_offset_kph = clamp_curve_offset_kph(_falcon_get_int(self.params, "FalconCurveSpeedOffsetKph", default=-5))
       except Exception:
         self.curve_offset_kph = 0
 
