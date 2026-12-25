@@ -44,6 +44,22 @@ def apply_curve_offset(v_target_ms: float, offset_kph) -> float:
   return min(v_target_ms, lowered)
 
 
+def vision_curve_v_target(v_target_ms: float, offset_kph, a_target: float, horizon_s: float) -> float:
+  """Vision SCC output: offset target plus the no-overshoot accel term.
+
+  The positive accel term (leaving / low-lat-acc turning, +0.5 m/s^2 over
+  the 4 s horizon = +7.2 km/h) must never push the output above the
+  pre-offset curve target: with the default -5 km/h offset it otherwise
+  cancels the offset and ends up ~2.2 km/h above the un-offset target.
+  Negative accel terms (entering decel) are unchanged. An invalid target
+  keeps apply_curve_offset's MIN_V fallback (no cap applied to it).
+  """
+  out = apply_curve_offset(v_target_ms, offset_kph) + a_target * horizon_s
+  if math.isfinite(v_target_ms) and v_target_ms > 0:
+    out = min(out, v_target_ms)
+  return out
+
+
 def read_curve_offset_kph(get_value, previous_kph, already_warned, warn):
   """Read the offset via get_value(); on failure keep the previous value.
 

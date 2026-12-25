@@ -13,8 +13,9 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import (CURVE_OFFSET_DEFAULT_KPH, apply_curve_offset,
-                                                                               read_curve_offset_kph, MIN_V)
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import (CURVE_OFFSET_DEFAULT_KPH,
+                                                                               read_curve_offset_kph, MIN_V,
+                                                                               vision_curve_v_target)
 
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
 
@@ -75,7 +76,10 @@ class SmartCruiseControlVision:
 
   def get_v_target_from_control(self) -> float:
     if self.is_active:
-      return apply_curve_offset(self.v_target, self.curve_offset_kph) + self.a_target * _NO_OVERSHOOT_TIME_HORIZON
+      # FalconPilot: the leaving accel term must not raise the output
+      # above the pre-offset curve target (see vision_curve_v_target).
+      return vision_curve_v_target(self.v_target, self.curve_offset_kph,
+                                   self.a_target, _NO_OVERSHOOT_TIME_HORIZON)
 
     return V_CRUISE_UNSET
 
