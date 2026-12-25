@@ -3,7 +3,7 @@
 Item 7 (slow down before a right/left turn): steering through an
 intersection or T-junction is the driver's job; this only lowers the
 longitudinal target to a driver-chosen speed of at most 20 km/h
-(``FalconTurnSpeedKph``, clamped 5-20, default 15) while exactly one
+(``FalconTurnSpeedKph``, clamped 5-20, default 20) while exactly one
 turn signal is on.  Both signals (hazards) do nothing.  To avoid
 braking for a highway lane change, it only engages at or below
 60 km/h; an urban lane change below that speed will also slow down,
@@ -73,6 +73,11 @@ GENTLE_ACCEL_CAP_MS2 = 0.6
 FOLLOW_TOLERANCE_MS = 1.5 * KPH_TO_MS
 # Bridge brief limit flicker (sign/map source dropout) while following.
 LIMIT_HOLD_S = 3.0
+# Following intent is remembered this long after the limit is lost, so
+# a limit that reappears (or rises) within the window resumes following
+# even though the set speed is now below the new limit.  Lowering the
+# set speed cancels the memory immediately.
+INTENT_MEMORY_S = 60.0
 # Largest dt credited to the ramp in one update (stall protection).
 MAX_DT_S = 0.2
 
@@ -85,11 +90,11 @@ PARAM_RESIDENTIAL_SPEED_KPH = "FalconResidentialSpeedKph"
 # Item 7 turn slowdown.
 TURN_SPEED_MIN_KPH = 5
 TURN_SPEED_MAX_KPH = 20
-TURN_SPEED_DEFAULT_KPH = 15
+TURN_SPEED_DEFAULT_KPH = 20
 # Engage only at general-road speeds, never for a highway lane change.
 TURN_ENGAGE_MAX_KPH = 60.0
 # Target-cap ramp rates: firm but not abrupt down, gentle back up.
-TURN_DECEL_MS2 = 1.2
+TURN_DECEL_MS2 = 1.8
 TURN_RESUME_ACCEL_MS2 = 0.5
 
 
@@ -203,10 +208,14 @@ class SpeedLimitLink:
     self._held_limit_ms = None
     self._held_limit_until = None
     self._prev_now = None
+    self._intent_until = None
+    self._intent_limit_ms = None
+    self._prev_limit_ms = None
+    self._prev_limit_at = None
 
   def update(self, *, v_cruise_ms: float, other_cap_ms: float, v_ego_ms: float,
              long_enabled: bool, long_override: bool, enabled: bool,
-             resolved_limit_ms=None, now: float) -> tuple[float, float | None]:
+             resolved_limit_ms=None, map_limit_ms=None, now: float) -> tuple[float, float | None]:
     """other_cap_ms: lowest target from lead/curve/residential/etc.
 
     Use a large value (e.g. V_CRUISE_UNSET) when nothing else constrains.
@@ -228,6 +237,9 @@ class SpeedLimitLink:
     self._prev_now = now
 
     limit = _plausible_limit_ms(resolved_limit_ms)
+    if limit is None:
+      # Map-limit fallback when the resolved (sign/car) limit is invalid.
+      limit = _plausible_limit_ms(map_limit_ms)
     if limit is not None:
       self._held_limit_ms = limit
       self._held_limit_until = now + LIMIT_HOLD_S
@@ -239,6 +251,22 @@ class SpeedLimitLink:
       self._ramp_ms = None
       self._held_limit_ms = None
 
+    if self.following and limit is not None:
+      self._intent_until = now + INTENT_MEMORY_S
+      self._intent_limit_ms = limit
+    intent_valid = self._intent_until is not None and now <= self._intent_until
+    if not intent_valid:
+      self._intent_until = None
+      self._intent_limit_ms = None
+    limit_rose = (limit is not None and self._prev_limit_ms is not None
+                  and self._prev_limit_at is not None
+                  and now - self._prev_limit_at <= LIMIT_HOLD_S + 2.0
+                  and limit > self._prev_limit_ms + FOLLOW_TOLERANCE_MS)
+    prev_limit_ms = self._prev_limit_ms
+    if limit is not None:
+      self._prev_limit_ms = limit
+      self._prev_limit_at = now
+
     # Driver lowered the set speed below the limit: deliberate intent,
     # cancel following at once and respect the new set speed.
     if (self.following and limit is not None and self._prev_v_cruise_ms is not None
@@ -246,10 +274,27 @@ class SpeedLimitLink:
         and v_cruise < limit - FOLLOW_TOLERANCE_MS):
       self.following = False
       self._ramp_ms = None
+      self._intent_until = None
+      self._intent_limit_ms = None
+      intent_valid = False
+    # Lowering the set speed also cancels remembered intent at once,
+    # even while no limit is currently resolved.
+    if (intent_valid and self._prev_v_cruise_ms is not None
+        and v_cruise < self._prev_v_cruise_ms - 0.5 * KPH_TO_MS
+        and self._intent_limit_ms is not None
+        and v_cruise < self._intent_limit_ms - FOLLOW_TOLERANCE_MS):
+      self.following = False
+      self._ramp_ms = None
+      self._intent_until = None
+      self._intent_limit_ms = None
+      intent_valid = False
     self._prev_v_cruise_ms = v_cruise
 
     if not self.following:
-      if limit is not None and v_cruise >= limit - FOLLOW_TOLERANCE_MS:
+      if limit is not None and (v_cruise >= limit - FOLLOW_TOLERANCE_MS
+          or intent_valid
+          or (limit_rose and prev_limit_ms is not None
+              and v_cruise >= prev_limit_ms - FOLLOW_TOLERANCE_MS)):
         self.following = True
         # Start the ramp at current speed so engaging never jumps.
         self._ramp_ms = min(limit, max(v_ego, 0.0))

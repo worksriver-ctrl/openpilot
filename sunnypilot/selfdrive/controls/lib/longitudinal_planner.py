@@ -135,6 +135,7 @@ class LongitudinalPlannerSP:
         long_enabled=long_enabled, long_override=long_override,
         enabled=self._speed_limit_link_enabled,
         resolved_limit_ms=self.resolver.speed_limit if self.resolver.speed_limit_valid else None,
+        map_limit_ms=map_data.speedLimit if map_data.speedLimitValid else None,
         now=time.monotonic(),
       )
       if accel_cap is not None:
