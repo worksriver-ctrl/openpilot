@@ -15,7 +15,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool as falcon_get_bool, get_int as falcon_get_int
 from openpilot.sunnypilot.falconpilot.speed_policy import (PARAM_RESIDENTIAL_30, PARAM_RESIDENTIAL_SPEED_KPH, PARAM_SPEED_LIMIT_LINK, PARAM_TURN_SLOWDOWN,
                                                              PARAM_TURN_SPEED_KPH, TURN_SPEED_DEFAULT_KPH, SpeedLimitLink,
-                                                             TurnSlowdown, clamp_turn_speed_kph, residential_cap_ms)
+                                                             ResidentialCap, TurnSlowdown, clamp_turn_speed_kph)
 from openpilot.sunnypilot.falconpilot.hill_hold import HillHold
 from openpilot.sunnypilot.falconpilot.traffic_detector import load_detection
 from openpilot.sunnypilot.falconpilot.traffic_light import (PARAM_TRAFFIC_LIGHT_LOG, PARAM_TRAFFIC_LIGHT_STOP,
@@ -55,6 +55,7 @@ class LongitudinalPlannerSP:
     self._residential_speed_kph = 30
     self._speed_limit_link_enabled = True
     self._speed_limit_link = SpeedLimitLink()
+    self._residential_cap = ResidentialCap()
     self._turn_slowdown_enabled = True
     self._turn_speed_kph = TURN_SPEED_DEFAULT_KPH
     self._turn_slowdown = TurnSlowdown()
@@ -127,12 +128,19 @@ class LongitudinalPlannerSP:
     self._refresh_falcon_caps()
     if long_enabled and not long_override:
       map_data = sm['liveMapDataSP']
-      res_cap = residential_cap_ms(cap_kph=self._residential_speed_kph,
-        v_ego_ms=CS.vEgo,
+      # liveMapDataSP message valid == gpsOK (base_map_data.py);
+      # without it map values may be frozen at the last fix.
+      gps_ok = bool(sm.valid['liveMapDataSP'])
+      res_cap = self._residential_cap.update(
+        v_ego_ms=CS.vEgo, v_target_ms=v_cruise,
+        long_enabled=long_enabled, long_override=long_override,
+        enabled=self._residential_30_enabled, gps_ok=gps_ok,
+        cap_kph=self._residential_speed_kph,
         map_limit_ms=map_data.speedLimit if map_data.speedLimitValid else None,
         map_limit_ahead_ms=map_data.speedLimitAhead if map_data.speedLimitAheadValid else None,
         map_limit_ahead_distance_m=map_data.speedLimitAheadDistance if map_data.speedLimitAheadValid else None,
-      ) if self._residential_30_enabled else None
+        now=time.monotonic(),
+      )
       # Everything except the driver set speed constrains the link.
       other_cap = min(self.scc.vision.output_v_target, self.scc.map.output_v_target,
                       self.sla.output_v_target,
@@ -146,6 +154,7 @@ class LongitudinalPlannerSP:
         now=time.monotonic(),
         # Record map-fallback rises before they happen (map may be wrong).
         warn=cloudlog.warning,
+        residential_active=self._residential_cap.active,
       )
       if accel_cap is not None:
         self.output_a_target = min(self.output_a_target, accel_cap)
@@ -172,6 +181,7 @@ class LongitudinalPlannerSP:
         self.output_a_target = min(self.output_a_target, 0.0)
     else:
       self._speed_limit_link.reset()
+      self._residential_cap.reset()
       self._turn_slowdown.reset()
       self._hill_hold.reset()
     # FalconPilot traffic-light stop / log-only validation.  Stop at

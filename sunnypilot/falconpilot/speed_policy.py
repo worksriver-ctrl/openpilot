@@ -30,7 +30,17 @@ that limit (never above 30 km/h), starting early enough to slow down
 before the section.  The map feed (liveMapDataSP) carries no road-class
 field, so a residential road whose map limit is missing or above
 30 km/h cannot be detected here; that case is left untouched rather
-than guessed.
+than guessed.  Detection requires gpsOK (the liveMapDataSP message
+valid flag): without it the map values may be frozen at the last fix,
+so no cap engages and an engaged cap releases instead of lingering.
+A candidate must persist (``RESIDENTIAL_CONFIRM_S``) before engaging,
+so a single parallel-road map match cannot brake the car, and the cap
+ramps down from current speed instead of jumping the target.  The
+detection threshold is fixed at 30 km/h and separate from the
+driver-chosen cap value: setting the cap to 20 still detects a
+30 km/h road (and caps at 20), and setting it to 40 does not pull
+40 km/h general roads in.  Leaving the section never accelerates
+past a set speed at or below the residential limit (item 6 guard).
 
 Item 6 (speed-limit link): gently accelerate up to the posted (sign /
 map resolved) speed limit.  Sunnypilot's SpeedLimitAssist does not do
@@ -82,6 +92,17 @@ MAX_PLAUSIBLE_LIMIT_KPH = 120.0
 # for an approaching low-limit section.
 APPROACH_DECEL_MS2 = 1.0
 APPROACH_MARGIN_M = 10.0
+# Item 5 engagement: a low-limit candidate must persist this long
+# (map data is ~1 Hz) before the cap engages, so one parallel-road
+# match or GPS jump cannot brake the car.  The cap then ramps down
+# at RESIDENTIAL_DECEL_MS2 from current speed (no target jump) and
+# ramps back up at RESIDENTIAL_RESUME_MS2 when the section ends or
+# gpsOK is lost (no lingering cap, no accel jump).  A brief map
+# dropout with gpsOK held is bridged for RESIDENTIAL_HOLD_S.
+RESIDENTIAL_CONFIRM_S = 2.0
+RESIDENTIAL_DECEL_MS2 = 1.0
+RESIDENTIAL_RESUME_MS2 = 0.5
+RESIDENTIAL_HOLD_S = 2.0
 
 # Item 6 gentle acceleration: target-speed ramp rate and accel cap while
 # ramping up to the limit.  Well below the planner's normal cruise accel
@@ -164,27 +185,134 @@ def approach_distance_m(v_ego_ms: float, target_ms: float) -> float:
   return (v_ego ** 2 - target_ms ** 2) / (2.0 * APPROACH_DECEL_MS2) + APPROACH_MARGIN_M
 
 
-def residential_cap_ms(*, v_ego_ms: float, cap_kph=None, map_limit_ms=None,
-                       map_limit_ahead_ms=None,
-                       map_limit_ahead_distance_m=None) -> float | None:
-  """Item 5 cap, or None when no residential/low-limit section applies."""
+def _residential_cap_value_ms(cap_kph) -> float:
   try:
     cap_value = float(cap_kph)
   except (TypeError, ValueError):
     cap_value = RESIDENTIAL_LIMIT_KPH
-  cap_value = max(20.0, min(40.0, cap_value))
-  residential_cap = cap_value * KPH_TO_MS
+  return max(20.0, min(40.0, cap_value)) * KPH_TO_MS
+
+
+def residential_candidate_ms(*, v_ego_ms: float, cap_kph=None, map_limit_ms=None,
+                             map_limit_ahead_ms=None,
+                             map_limit_ahead_distance_m=None) -> float | None:
+  """Desired item 5 cap from one map sample, or None.
+
+  Detection threshold is fixed at RESIDENTIAL_LIMIT_KPH, separate
+  from the driver-chosen cap value: a 30 km/h road is detected even
+  with the cap set to 20 (cap = 20), and a 40 km/h road is never
+  detected even with the cap set to 40.
+  """
+  cap_value = _residential_cap_value_ms(cap_kph)
+  threshold = RESIDENTIAL_LIMIT_KPH * KPH_TO_MS
   cap = None
   current = _plausible_limit_ms(map_limit_ms)
-  if current is not None and current <= residential_cap + 1e-6:
-    cap = current
+  if current is not None and current <= threshold + 1e-6:
+    cap = min(current, cap_value)
   ahead = _plausible_limit_ms(map_limit_ahead_ms)
-  if ahead is not None and ahead <= residential_cap + 1e-6:
+  if ahead is not None and ahead <= threshold + 1e-6:
     distance = _finite(map_limit_ahead_distance_m)
     if distance is not None and distance >= 0:
-      if distance <= approach_distance_m(v_ego_ms, min(ahead, residential_cap)):
-        cap = ahead if cap is None else min(cap, ahead)
+      if distance <= approach_distance_m(v_ego_ms, min(ahead, cap_value)):
+        ahead_cap = min(ahead, cap_value)
+        cap = ahead_cap if cap is None else min(cap, ahead_cap)
   return cap
+
+
+def residential_cap_ms(*, v_ego_ms: float, cap_kph=None, map_limit_ms=None,
+                       map_limit_ahead_ms=None,
+                       map_limit_ahead_distance_m=None,
+                       gps_ok: bool = False) -> float | None:
+  """Stateless item 5 cap; requires gpsOK, else the map may be frozen."""
+  if not gps_ok:
+    return None
+  return residential_candidate_ms(
+    v_ego_ms=v_ego_ms, cap_kph=cap_kph, map_limit_ms=map_limit_ms,
+    map_limit_ahead_ms=map_limit_ahead_ms,
+    map_limit_ahead_distance_m=map_limit_ahead_distance_m)
+
+
+class ResidentialCap:
+  """Item 5: stateful residential cap with confirm/ramp/release.
+
+  Call ``update`` once per planner cycle.  Returns a cap in m/s, or
+  None when inactive.  Counterexample handling (desk check
+  2026-12-25): gpsOK loss releases the cap (ramped) instead of
+  leaving a frozen-map cap in place; a candidate must persist
+  RESIDENTIAL_CONFIRM_S before engaging; the cap ramps down from
+  current speed (no target jump); detection threshold (30) is
+  separate from the cap value.  ``active`` tells the caller a
+  residential section is being capped, so item 6 does not treat a
+  set speed at the residential limit as intent to accelerate past
+  it on exit.
+  """
+
+  def __init__(self):
+    self.reset()
+
+  def reset(self) -> None:
+    self.active = False
+    self._cap_ms = None
+    self._candidate_ms = None
+    self._candidate_since = None
+    self._last_candidate_at = None
+    self._prev_now = None
+
+  def update(self, *, v_ego_ms: float, v_target_ms: float,
+             long_enabled: bool, long_override: bool, enabled: bool,
+             gps_ok: bool, cap_kph=None, map_limit_ms=None,
+             map_limit_ahead_ms=None, map_limit_ahead_distance_m=None,
+             now: float) -> float | None:
+    v_ego = _finite(v_ego_ms)
+    if not enabled or not long_enabled or long_override or v_ego is None or v_ego < 0:
+      self.reset()
+      return None
+
+    now = _finite(now, 0.0)
+    dt = 0.0 if self._prev_now is None else min(max(now - self._prev_now, 0.0), MAX_DT_S)
+    self._prev_now = now
+
+    candidate = residential_candidate_ms(
+      v_ego_ms=v_ego, cap_kph=cap_kph, map_limit_ms=map_limit_ms,
+      map_limit_ahead_ms=map_limit_ahead_ms,
+      map_limit_ahead_distance_m=map_limit_ahead_distance_m) if gps_ok else None
+
+    if not self.active:
+      if candidate is None:
+        self._candidate_ms = None
+        self._candidate_since = None
+        return None
+      if self._candidate_since is None:
+        self._candidate_since = now
+      self._candidate_ms = candidate
+      if now - self._candidate_since < RESIDENTIAL_CONFIRM_S:
+        return None
+      # Confirmed: engage starting at current speed, ramp down.
+      self.active = True
+      self._cap_ms = max(v_ego, candidate)
+      self._last_candidate_at = now
+      return self._cap_ms
+
+    # Active.
+    if candidate is not None:
+      self._last_candidate_at = now
+      if candidate < self._cap_ms:
+        self._cap_ms = max(candidate, self._cap_ms - RESIDENTIAL_DECEL_MS2 * dt)
+      elif candidate > self._cap_ms:
+        self._cap_ms = min(candidate, self._cap_ms + RESIDENTIAL_RESUME_MS2 * dt)
+      return self._cap_ms
+
+    # No candidate: gpsOK loss releases at once (frozen map must not
+    # linger); a brief dropout with gpsOK is bridged, then releases.
+    if gps_ok and self._last_candidate_at is not None \
+        and now - self._last_candidate_at < RESIDENTIAL_HOLD_S:
+      return self._cap_ms
+    self._cap_ms += RESIDENTIAL_RESUME_MS2 * dt
+    v_target = _finite(v_target_ms, math.inf)
+    if self._cap_ms >= v_target:
+      self.reset()
+      return None
+    return self._cap_ms
 
 
 def apply_speed_caps(v_target_ms: float, *, v_ego_ms: float,
@@ -192,7 +320,8 @@ def apply_speed_caps(v_target_ms: float, *, v_ego_ms: float,
                      residential_enabled: bool, speed_limit_link_enabled: bool,
                      resolved_limit_ms=None,
                      map_limit_ms=None, map_limit_ahead_ms=None,
-                     map_limit_ahead_distance_m=None) -> float:
+                     map_limit_ahead_distance_m=None,
+                     gps_ok: bool = False) -> float:
   """Stateless downward-only caps (item 5 + hard cap at the limit).
 
   Kept for callers/tests that only need capping; the planner uses
@@ -213,7 +342,7 @@ def apply_speed_caps(v_target_ms: float, *, v_ego_ms: float,
     res_cap = residential_cap_ms(
       v_ego_ms=v_ego_ms, map_limit_ms=map_limit_ms,
       map_limit_ahead_ms=map_limit_ahead_ms,
-      map_limit_ahead_distance_m=map_limit_ahead_distance_m)
+      map_limit_ahead_distance_m=map_limit_ahead_distance_m, gps_ok=gps_ok)
     if res_cap is not None:
       cap = min(cap, res_cap)
   return min(v_target, cap)
@@ -246,11 +375,15 @@ class SpeedLimitLink:
     self._held_limit_source = None
     # Map-fallback limit value already recorded before rising toward it.
     self._map_rise_logged_ms = None
+    # Latched on residential exit with set speed at/below the
+    # residential limit; cleared when the driver raises the set
+    # speed above that ceiling.
+    self._residential_exit_suppress = False
 
   def update(self, *, v_cruise_ms: float, other_cap_ms: float, v_ego_ms: float,
              long_enabled: bool, long_override: bool, enabled: bool,
              resolved_limit_ms=None, map_limit_ms=None, now: float,
-             warn=None) -> tuple[float, float | None]:
+             warn=None, residential_active: bool = False) -> tuple[float, float | None]:
     """other_cap_ms: lowest target from lead/curve/residential/etc.
 
     Use a large value (e.g. V_CRUISE_UNSET) when nothing else constrains.
@@ -336,8 +469,29 @@ class SpeedLimitLink:
     self._prev_v_cruise_ms = v_cruise
     deliberate_cap = self._deliberate_cap_ms if self._deliberate_cap_ms is not None else math.inf
 
+    # Residential exit guard: a set speed at/below the residential
+    # limit while capped there is not intent to accelerate past it
+    # when the limit rises on exit (30 set in a 30 section, then 50).
+    # Clear remembered intent and do not (re-)enter following from
+    # that state; the downward cap still applies via other_cap.
+    # Only while the residential cap itself is active: a plain
+    # 30 -> 50 limit rise with set speed 30 is item 6 following
+    # (the original 30-fixed fix) and must keep rising.
+    residential_ceiling = RESIDENTIAL_LIMIT_KPH * KPH_TO_MS + FOLLOW_TOLERANCE_MS
+    if v_cruise > residential_ceiling:
+      self._residential_exit_suppress = False
+    elif residential_active:
+      self._residential_exit_suppress = True
+    exit_guard = self._residential_exit_suppress and v_cruise <= residential_ceiling
+    if exit_guard:
+      self.following = False
+      self._ramp_ms = None
+      self._intent_until = None
+      self._intent_limit_ms = None
+      intent_valid = False
+
     if not self.following:
-      if limit is not None and (v_cruise >= limit - FOLLOW_TOLERANCE_MS
+      if limit is not None and not exit_guard and (v_cruise >= limit - FOLLOW_TOLERANCE_MS
           or intent_valid
           or (limit_rose and prev_limit_ms is not None
               and v_cruise >= prev_limit_ms - FOLLOW_TOLERANCE_MS)):
