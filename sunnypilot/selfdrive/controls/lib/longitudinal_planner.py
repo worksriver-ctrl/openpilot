@@ -155,6 +155,8 @@ class LongitudinalPlannerSP:
         # Record map-fallback rises before they happen (map may be wrong).
         warn=cloudlog.warning,
         residential_active=self._residential_cap.active,
+        # Map fallback requires gpsOK; frozen map values are ignored.
+        gps_ok=gps_ok,
       )
       if accel_cap is not None:
         self.output_a_target = min(self.output_a_target, accel_cap)

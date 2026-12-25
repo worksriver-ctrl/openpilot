@@ -11,6 +11,12 @@ Proves:
   records nothing, and a later map episode records again.
 - regressions: the original 30-fixed counterexample stays fixed,
   deliberate low set speed is not raised, intent memory expires.
+- gpsOK is mandatory for the map fallback: a frozen map value with
+  gpsOK lost neither raises the target nor lingers as a cap; a
+  confirmed map cap releases by ramping up, not by jumping.
+- a downward limit must persist (confirm) before it caps: one
+  parallel-road sample does not brake, a sustained limit caps by
+  ramping down.
 """
 from __future__ import annotations
 
@@ -32,7 +38,8 @@ class Sim:
     self.t = 0.0
     self.warnings = []
 
-  def step(self, cruise_kph, limit_kph=None, map_limit_kph=None, ego_kph=None, seconds=0.1):
+  def step(self, cruise_kph, limit_kph=None, map_limit_kph=None, ego_kph=None, seconds=0.1,
+           gps_ok=True):
     out = None
     for _ in range(max(1, round(seconds / 0.1))):
       out, _ = self.link.update(
@@ -41,7 +48,7 @@ class Sim:
         long_enabled=True, long_override=False, enabled=True,
         resolved_limit_ms=None if limit_kph is None else limit_kph * KPH,
         map_limit_ms=None if map_limit_kph is None else map_limit_kph * KPH,
-        now=self.t, warn=self.warnings.append)
+        now=self.t, warn=self.warnings.append, gps_ok=gps_ok)
       self.t += 0.1
     return out / KPH
 
@@ -116,10 +123,64 @@ def test_regressions():
   s.step(30, 30, seconds=1)
   s.step(30, None, seconds=70)
   assert s.step(30, 50, seconds=10) <= 30.01
-  # Limit decrease caps immediately.
+  # Limit decrease caps after the downward confirm + ramp, not
+  # on the first sample (see test_downward_cap_needs_confirm).
   s = Sim()
   s.step(50, 50, seconds=1)
-  assert s.step(50, 30, seconds=0.1) <= 30.01
+  assert s.step(50, 30, seconds=10) <= 30.01
+
+
+def test_downward_cap_needs_confirm():
+  # One parallel-road sample at 30 must not brake from 50.
+  s = Sim()
+  s.step(50, 50, seconds=1)
+  assert s.step(50, 30, seconds=0.1) > 45
+  assert s.step(50, 50, seconds=5) > 45
+  # A sustained 30 limit confirms and ramps the target down to 30.
+  s = Sim()
+  s.step(50, 50, seconds=1)
+  assert s.step(50, 30, seconds=1) > 45  # still confirming
+  assert s.step(50, 30, seconds=15) <= 30.01
+  # Flicker 30/50 never confirms, never caps.
+  s = Sim()
+  s.step(50, 50, seconds=1)
+  for _ in range(10):
+    out = s.step(50, 30, seconds=0.5)
+    out = s.step(50, 50, seconds=0.5)
+  assert out > 45, out
+
+
+def test_map_fallback_requires_gps_ok():
+  # Frozen high map value with gpsOK lost must not raise the target
+  # even while following intent is remembered.
+  s = Sim()
+  s.step(30, None, map_limit_kph=30, seconds=1)
+  s.step(30, None, seconds=5)
+  out = s.step(30, None, map_limit_kph=50, seconds=30, gps_ok=False)
+  assert out <= 30.01, out
+  # Frozen low map value with gpsOK lost must not cap either.
+  s = Sim()
+  out = s.step(50, None, map_limit_kph=30, seconds=30, gps_ok=False)
+  assert out > 45, out
+
+
+def test_frozen_map_cap_releases_without_lingering_or_jumping():
+  s = Sim()
+  # Confirmed map cap at 30 (gpsOK present).
+  assert s.step(50, None, map_limit_kph=30, seconds=15) <= 30.01
+  # gpsOK lost, map value frozen at 30: cap releases by ramping up.
+  out = s.step(50, None, map_limit_kph=30, seconds=1, gps_ok=False)
+  assert 30 < out < 40, out  # releasing, no jump to 50
+  out = s.step(50, None, map_limit_kph=30, seconds=30, gps_ok=False)
+  assert out > 45, out  # not lingering
+
+
+def test_down_cap_release_on_limit_rise_is_gentle():
+  s = Sim()
+  assert s.step(50, 30, seconds=15) <= 30.01
+  out = s.step(50, 50, seconds=1)
+  assert out < 40, out  # ramps back up, no jump
+  assert s.step(50, 50, seconds=30) > 45
 
 
 if __name__ == "__main__":

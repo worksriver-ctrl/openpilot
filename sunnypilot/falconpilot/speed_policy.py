@@ -118,6 +118,19 @@ LIMIT_HOLD_S = 3.0
 # even though the set speed is now below the new limit.  Lowering the
 # set speed cancels the memory immediately.
 INTENT_MEMORY_S = 60.0
+# A limit below the set speed (downward cap) must persist this long
+# before it caps the target, so one parallel-road match or GPS jump
+# cannot brake the car (same confirm as item 5).  Once confirmed the
+# cap ramps down at LIMIT_DOWN_DECEL_MS2 (no target jump) and ramps
+# back up at LIMIT_RELEASE_ACCEL_MS2 when the limit rises, vanishes,
+# or gpsOK is lost -- a frozen map value must neither linger as a
+# cap nor vanish into an acceleration jump.  The map fallback is
+# used only with gpsOK; without it the map value may be frozen at
+# the last fix (the resolver already age-checks its own map source,
+# but the fallback here bypassed that check).
+LIMIT_DOWN_CONFIRM_S = 2.0
+LIMIT_DOWN_DECEL_MS2 = 1.0
+LIMIT_RELEASE_ACCEL_MS2 = 0.5
 # Largest dt credited to the ramp in one update (stall protection).
 MAX_DT_S = 0.2
 
@@ -379,18 +392,29 @@ class SpeedLimitLink:
     # residential limit; cleared when the driver raises the set
     # speed above that ceiling.
     self._residential_exit_suppress = False
+    # Downward-cap confirm/ramp/release state (see LIMIT_DOWN_*).
+    self._down_candidate_ms = None
+    self._down_candidate_since = None
+    self._down_cap_ms = None
+    self._down_target_ms = None
+    self._down_cap_source = None
+    self._down_cap_last_seen_at = None
+    self._down_releasing = False
 
   def update(self, *, v_cruise_ms: float, other_cap_ms: float, v_ego_ms: float,
              long_enabled: bool, long_override: bool, enabled: bool,
              resolved_limit_ms=None, map_limit_ms=None, now: float,
-             warn=None, residential_active: bool = False) -> tuple[float, float | None]:
+             warn=None, residential_active: bool = False,
+             gps_ok: bool = False) -> tuple[float, float | None]:
     """other_cap_ms: lowest target from lead/curve/residential/etc.
 
     Use a large value (e.g. V_CRUISE_UNSET) when nothing else constrains.
     The driver set speed is passed separately as v_cruise_ms so the link
     can tell deliberate low set speeds from limit-following intent.
     ``warn(message)`` records a rise toward a map-fallback limit before
-    it happens; logging failures never affect control.
+    it happens; logging failures never affect control.  The map
+    fallback requires ``gps_ok`` (liveMapDataSP message valid);
+    without it the map value may be frozen and is ignored entirely.
     """
     v_cruise = _finite(v_cruise_ms)
     v_ego = _finite(v_ego_ms, 0.0)
@@ -408,15 +432,23 @@ class SpeedLimitLink:
 
     limit = _plausible_limit_ms(resolved_limit_ms)
     limit_source = "resolved" if limit is not None else None
-    if limit is None:
-      # Map-limit fallback when the resolved (sign/car) limit is invalid.
+    if limit is None and gps_ok:
+      # Map-limit fallback when the resolved (sign/car) limit is
+      # invalid.  gpsOK is mandatory: without it the map value may
+      # be frozen at the last fix and must not raise or cap anything.
       limit = _plausible_limit_ms(map_limit_ms)
       limit_source = "map" if limit is not None else None
+    # Fresh limit this cycle (not the flicker bridge below); the
+    # downward-cap confirm counts only fresh samples, so a held
+    # value cannot confirm a candidate that already vanished.
+    fresh_limit = limit
+    fresh_source = limit_source
     if limit is not None:
       self._held_limit_ms = limit
       self._held_limit_until = now + LIMIT_HOLD_S
       self._held_limit_source = limit_source
-    elif self.following and self._held_limit_ms is not None and now <= self._held_limit_until:
+    elif self.following and self._held_limit_ms is not None and now <= self._held_limit_until \
+        and (gps_ok or self._held_limit_source != "map"):
       limit = self._held_limit_ms  # bridge flicker while following
       limit_source = self._held_limit_source
     elif self.following:
@@ -490,6 +522,73 @@ class SpeedLimitLink:
       self._intent_limit_ms = None
       intent_valid = False
 
+    # Downward cap: a fresh limit below the set speed must persist
+    # LIMIT_DOWN_CONFIRM_S before it caps the target (one
+    # parallel-road sample must not brake).  Once confirmed the cap
+    # ramps down from current speed; when the limit rises, vanishes
+    # or gpsOK is lost it ramps back up instead of lingering frozen
+    # or vanishing into an acceleration jump.
+    pending_down = False
+    if fresh_limit is not None and fresh_limit < v_cruise - FOLLOW_TOLERANCE_MS:
+      self._down_cap_last_seen_at = now
+      if self._down_cap_ms is not None and fresh_limit >= self._down_cap_ms - FOLLOW_TOLERANCE_MS:
+        # Confirmed cap still applies; track a rising limit gently.
+        self._down_candidate_ms = None
+        self._down_candidate_since = None
+        self._down_releasing = False
+        self._down_target_ms = fresh_limit
+        self._down_cap_source = fresh_source
+      else:
+        if self._down_candidate_ms is None \
+            or abs(fresh_limit - self._down_candidate_ms) > FOLLOW_TOLERANCE_MS:
+          self._down_candidate_ms = fresh_limit
+          self._down_candidate_since = now
+        if now - self._down_candidate_since >= LIMIT_DOWN_CONFIRM_S:
+          if self._down_cap_ms is None:
+            self._down_cap_ms = max(fresh_limit, min(max(v_ego, 0.0), v_cruise))
+          self._down_target_ms = fresh_limit
+          self._down_cap_source = fresh_source
+          self._down_releasing = False
+          self._down_candidate_ms = None
+          self._down_candidate_since = None
+        else:
+          pending_down = True
+    elif fresh_limit is not None:
+      # Limit at/above the set speed: no downward cap; release any
+      # confirmed cap by ramping up (following ramp does the same).
+      self._down_candidate_ms = None
+      self._down_candidate_since = None
+      if self._down_cap_ms is not None:
+        self._down_releasing = True
+    else:
+      self._down_candidate_ms = None
+      self._down_candidate_since = None
+      if self._down_cap_ms is not None and not self._down_releasing:
+        # Limit gone: bridge brief flicker with gpsOK, but a
+        # map-sourced cap releases at once on gpsOK loss so a frozen
+        # map value cannot linger.
+        if not gps_ok and self._down_cap_source == "map":
+          self._down_releasing = True
+        elif self._down_cap_last_seen_at is None \
+            or now - self._down_cap_last_seen_at >= LIMIT_HOLD_S:
+          self._down_releasing = True
+    if self._down_cap_ms is not None:
+      if self._down_releasing:
+        self._down_cap_ms += LIMIT_RELEASE_ACCEL_MS2 * dt
+        if self._down_cap_ms >= v_cruise:
+          self._down_cap_ms = None
+          self._down_target_ms = None
+          self._down_cap_source = None
+          self._down_releasing = False
+      elif self._down_target_ms is not None:
+        if self._down_cap_ms > self._down_target_ms:
+          self._down_cap_ms = max(self._down_target_ms,
+                                  self._down_cap_ms - LIMIT_DOWN_DECEL_MS2 * dt)
+        elif self._down_cap_ms < self._down_target_ms:
+          self._down_cap_ms = min(self._down_target_ms,
+                                  self._down_cap_ms + LIMIT_RELEASE_ACCEL_MS2 * dt)
+    down_cap = self._down_cap_ms if self._down_cap_ms is not None else math.inf
+
     if not self.following:
       if limit is not None and not exit_guard and (v_cruise >= limit - FOLLOW_TOLERANCE_MS
           or intent_valid
@@ -497,16 +596,29 @@ class SpeedLimitLink:
               and v_cruise >= prev_limit_ms - FOLLOW_TOLERANCE_MS)):
         self.following = True
         # Start the ramp at current speed so engaging never jumps.
+        # An unconfirmed downward limit must not pull the ramp down
+        # either; the confirmed down cap (ramped) governs that.
         self._ramp_ms = min(limit, max(v_ego, 0.0))
+        if pending_down or down_cap != math.inf:
+          self._ramp_ms = max(self._ramp_ms, min(v_cruise, max(v_ego, 0.0), down_cap))
       else:
-        # Deliberately low set speed (or no limit): cap downward only.
-        cap = v_cruise if limit is None else min(v_cruise, limit)
-        return min(cap, other_cap, deliberate_cap), None
+        # Deliberately low set speed (or no limit): cap downward
+        # only, and only by a confirmed downward cap.
+        return min(v_cruise, other_cap, deliberate_cap, down_cap), None
 
     # Following implies a (possibly held) limit; a deliberate-lowering
     # ceiling still wins over it, so the target can never creep above
     # the lowered set speed even if the limit later rises.
     desired = min(limit, deliberate_cap)
+    if pending_down:
+      # Unconfirmed downward limit: hold the ramp, neither drop to
+      # the candidate nor keep rising toward the old limit.
+      desired = max(desired, min(self._ramp_ms if self._ramp_ms is not None else desired,
+                                 v_cruise))
+    elif down_cap != math.inf:
+      # Confirmed downward cap ramps; the following ramp follows it
+      # down instead of jumping straight to the limit.
+      desired = max(desired, min(down_cap, v_cruise)) if desired < down_cap else desired
     if self._ramp_ms is None:
       self._ramp_ms = min(desired, max(v_ego, 0.0))
     # Record a map-fallback rise before it happens: the map limit may
@@ -539,7 +651,7 @@ class SpeedLimitLink:
     accel_cap = None
     if self._ramp_ms < desired - 0.1 or v_ego < self._ramp_ms - 0.5:
       accel_cap = GENTLE_ACCEL_CAP_MS2
-    return min(self._ramp_ms, other_cap, deliberate_cap), accel_cap
+    return min(self._ramp_ms, other_cap, deliberate_cap, down_cap), accel_cap
 
 
 class TurnSlowdown:
