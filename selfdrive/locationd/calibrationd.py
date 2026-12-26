@@ -312,12 +312,36 @@ def _falcon_calib_diag(sm, calibrator) -> None:
       "all_freq_ok": bool(sm.all_freq_ok()),
       "all_valid": bool(sm.all_valid()),
       "all_checks": bool(sm.all_checks()),
+      "falcon_valid": bool(_falcon_calib_valid(sm)),
     })
     state["last_vector"] = vector
     state["last_log_time"] = now
   except Exception:
     state["disabled"] = True
     cloudlog.exception("falcon calib valid diag disabled after error")
+
+
+# Falcon Pilot fix: carState is a 100Hz service read with conflate from a
+# 20Hz loop polled on cameraOdometry, so SubMaster's carState alive (0.1s)
+# and freq_ok (16-24Hz) checks measure this loop's speed, not carState
+# health. A loop gap over 100ms marks liveCalibration invalid even though
+# carState itself is healthy (canValid true, recorded at 100Hz), and the
+# invalid flag then cascades through livePose/locationd/plannerd, making
+# engagement impossible. Judge carState by what it actually is: seen,
+# canValid, and not silent for over a second (a real CAN outage still
+# invalidates). cameraOdometry checks are unchanged: it is the polled
+# service, so its alive/freq_ok/valid are real measurements.
+_FALCON_CARSTATE_MAX_AGE_S = 1.0
+
+
+def _falcon_calib_valid(sm) -> bool:
+  if not (sm.seen['cameraOdometry'] and sm.seen['carState']):
+    return False
+  if not (sm.alive['cameraOdometry'] and sm.freq_ok['cameraOdometry'] and sm.valid['cameraOdometry']):
+    return False
+  if not sm.valid['carState']:
+    return False
+  return (time.monotonic() - sm.recv_time['carState']) < _FALCON_CARSTATE_MAX_AGE_S
 
 
 def main() -> NoReturn:
@@ -351,7 +375,7 @@ def main() -> NoReturn:
     # 4Hz driven by cameraOdometry
     if sm.frame % 5 == 0:
       _falcon_calib_diag(sm, calibrator)
-      calibrator.send_data(pm, sm.all_checks())
+      calibrator.send_data(pm, _falcon_calib_valid(sm))
 
 
 if __name__ == "__main__":
