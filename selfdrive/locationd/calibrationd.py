@@ -7,6 +7,7 @@ and the image input into the neural network is not corrected for roll.
 '''
 
 import os
+import time
 import capnp
 import numpy as np
 from typing import NoReturn
@@ -258,6 +259,67 @@ class Calibrator:
     pm.send('liveCalibration', self.get_msg(valid))
 
 
+# Falcon Pilot diagnostic only: log the all_checks() breakdown to cloudlog.
+# Does not change validity, sending, or control. Remove by reverting this commit.
+_FALCON_CALIB_DIAG_STATE = {"disabled": False, "last_vector": None, "last_log_time": 0.0}
+
+
+def _falcon_calib_diag_freq(tracker, attr):
+  avg = getattr(tracker, attr)
+  if avg.count == 0:
+    return None
+  dt = avg.get_average()
+  if dt <= 0:
+    return None
+  return round(1.0 / dt, 3)
+
+
+def _falcon_calib_diag(sm, calibrator) -> None:
+  state = _FALCON_CALIB_DIAG_STATE
+  if state["disabled"]:
+    return
+  try:
+    now = time.monotonic()
+    vector = tuple(bool(sm.alive[s]) for s in ("cameraOdometry", "carState")) + \
+      tuple(bool(sm.freq_ok[s]) for s in ("cameraOdometry", "carState")) + \
+      tuple(bool(sm.valid[s]) for s in ("cameraOdometry", "carState"))
+    if vector == state["last_vector"] and now - state["last_log_time"] < 1.0:
+      return
+    services = {}
+    for s, alive_limit in (("cameraOdometry", 0.5), ("carState", 0.1)):
+      tracker = sm.freq_tracker[s]
+      services[s] = {
+        "alive": bool(sm.alive[s]),
+        "freq_ok": bool(sm.freq_ok[s]),
+        "valid": bool(sm.valid[s]),
+        "seen": bool(sm.seen[s]),
+        "updated": bool(sm.updated[s]),
+        "recv_age_s": round(now - sm.recv_time[s], 4) if sm.recv_time[s] > 0 else None,
+        "alive_limit_s": alive_limit,
+        "avg_freq": _falcon_calib_diag_freq(tracker, "avg_dt"),
+        "recent_avg_freq": _falcon_calib_diag_freq(tracker, "recent_avg_dt"),
+        "min_freq": tracker.min_freq,
+        "max_freq": tracker.max_freq,
+      }
+    cloudlog.warning("falcon calib valid diag: %s", {
+      "frame": sm.frame,
+      "services": services,
+      "can_valid": bool(sm["carState"].canValid),
+      "can_timeout": bool(sm["carState"].canTimeout),
+      "cal_status": str(calibrator.cal_status),
+      "valid_blocks": calibrator.valid_blocks,
+      "all_alive": bool(sm.all_alive()),
+      "all_freq_ok": bool(sm.all_freq_ok()),
+      "all_valid": bool(sm.all_valid()),
+      "all_checks": bool(sm.all_checks()),
+    })
+    state["last_vector"] = vector
+    state["last_log_time"] = now
+  except Exception:
+    state["disabled"] = True
+    cloudlog.exception("falcon calib valid diag disabled after error")
+
+
 def main() -> NoReturn:
   config_realtime_process([0, 1, 2, 3], 5)
 
@@ -288,6 +350,7 @@ def main() -> NoReturn:
 
     # 4Hz driven by cameraOdometry
     if sm.frame % 5 == 0:
+      _falcon_calib_diag(sm, calibrator)
       calibrator.send_data(pm, sm.all_checks())
 
 
