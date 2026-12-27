@@ -32,7 +32,10 @@ def announce(params, kind):
   if kind not in VOICE_PARAMS or not voice_enabled(params, kind):
     return False
   try:
-    from sunnypilot.falconpilot.settings_chime import request_chime
+    try:
+      from openpilot.sunnypilot.falconpilot.settings_chime import request_chime
+    except ImportError:
+      from sunnypilot.falconpilot.settings_chime import request_chime
     _revision[0] += 1
     return bool(request_chime(params, _revision[0], kind=f"voice_{kind}"))
   except Exception:

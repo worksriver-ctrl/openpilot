@@ -53,6 +53,13 @@ def tailscale_up_cmd() -> list[str]:
 
 
 def _write_login_url(text: str) -> None:
+  try:
+    _write_login_url_inner(text)
+  except OSError:
+    pass
+
+
+def _write_login_url_inner(text: str) -> None:
   for token in text.split():
     if token.startswith("https://login.tailscale.com/"):
       tmp = LOGIN_URL_FILE + ".tmp"

@@ -89,6 +89,8 @@ class _SegmentIndex:
       while off + 3 <= len(raw):
         kph, n = struct.unpack_from("<BH", raw, off)
         off += 3
+        if off + 8 * n > len(raw):
+          break  # 破損データはそこで打ち切り、落ちない
         pts = [struct.unpack_from("<ii", raw, off + 8 * k) for k in range(n)]
         off += 8 * n
         segments.append((kph, [(a / 1e7, b / 1e7) for a, b in pts]))
@@ -102,7 +104,16 @@ class _SegmentIndex:
         else:
           cur.append((lat_e7 / 1e7, lon_e7 / 1e7))
     for seg in segments:
-      cells = {(int(lat / _CELL), int(lon / _CELL)) for lat, lon in seg[1]}
+      cells = set()
+      pts = seg[1]
+      for (la1, lo1), (la2, lo2) in zip(pts, pts[1:]):
+        steps = max(1, int(max(abs(la2 - la1), abs(lo2 - lo1)) / (_CELL / 2)) + 1)
+        for k in range(steps + 1):
+          lat = la1 + (la2 - la1) * k / steps
+          lon = lo1 + (lo2 - lo1) * k / steps
+          cells.add((int(lat / _CELL), int(lon / _CELL)))
+      if len(pts) == 1:
+        cells.add((int(pts[0][0] / _CELL), int(pts[0][1] / _CELL)))
       for cell in cells:
         self.grid.setdefault(cell, []).append(seg)
 

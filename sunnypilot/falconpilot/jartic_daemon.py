@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import time
 
-from sunnypilot.falconpilot.jartic import JarticData
+try:
+  from openpilot.sunnypilot.falconpilot.jartic import JarticData
+except ImportError:
+  from sunnypilot.falconpilot.jartic import JarticData
 
 
 def enabled():
@@ -76,6 +79,7 @@ def main():
   announcer = StopAnnouncer()
   revision = int(time.time())
   while True:
+   try:
     sm.update(1000)
     now = time.monotonic()
     if now - last < 1.0:
@@ -95,11 +99,16 @@ def main():
       revision += 1
       try:
         from openpilot.common.params import Params
-        from sunnypilot.falconpilot.voice_announce import announce
+        try:
+          from openpilot.sunnypilot.falconpilot.voice_announce import announce
+        except ImportError:
+          from sunnypilot.falconpilot.voice_announce import announce
         announce(Params(), "stop")
         print(f"falcon jartic: stop announce chime stop_m={stop_m:.0f}", flush=True)
       except Exception:
         pass
+   except Exception:
+    time.sleep(1.0)
 
 
 if __name__ == "__main__":

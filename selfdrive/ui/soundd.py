@@ -100,28 +100,31 @@ class Soundd(QuietMode):
 
   def load_sounds(self):
     self.loaded_sounds: dict[int, np.ndarray] = {}
-
-    # Load all sounds
     for sound in sound_list:
       filename, play_count, volume = sound_list[sound]
-
-      path = BASEDIR + "/selfdrive/assets/sounds/" + filename
-      if filename.startswith("falcon_voice_"):
-        # FalconPilot: ボイスはbase64同梱から復元（バイナリpush不可のため）
-        import base64, os
-        if not os.path.exists(path):
+      try:
+        path = BASEDIR + "/selfdrive/assets/sounds/" + filename
+        if filename.startswith("falcon_voice_"):
+          # FalconPilot: ボイスはbase64同梱から毎回復元（陳腐化・部分書込防止）
+          import base64
           src = BASEDIR + "/sunnypilot/falconpilot/" + filename + ".b64"
           with open(src) as f:
             data = base64.b64decode(f.read())
-          with open(path, "wb") as f:
+          tmp = path + ".tmp"
+          with open(tmp, "wb") as f:
             f.write(data)
-      with wave.open(path, 'r') as wavefile:
-        assert wavefile.getnchannels() == 1
-        assert wavefile.getsampwidth() == 2
-        assert wavefile.getframerate() == SAMPLE_RATE
-
-        length = wavefile.getnframes()
-        self.loaded_sounds[sound] = np.frombuffer(wavefile.readframes(length), dtype=np.int16).astype(np.float32) / (2**16/2)
+          import os
+          os.replace(tmp, path)
+        with wave.open(path, 'r') as wavefile:
+          assert wavefile.getnchannels() == 1
+          assert wavefile.getsampwidth() == 2
+          assert wavefile.getframerate() == SAMPLE_RATE
+          length = wavefile.getnframes()
+          self.loaded_sounds[sound] = np.frombuffer(wavefile.readframes(length), dtype=np.int16).astype(np.float32) / (2**16/2)
+      except Exception:
+        # 付加音声の失敗で警告音まで止めない
+        cloudlog.warning(f"soundd: failed to load {filename}")
+        self.loaded_sounds[sound] = np.zeros(1, dtype=np.float32)
 
   def get_sound_data(self, frames): # get "frames" worth of data from the current alert sound, looping when required
 

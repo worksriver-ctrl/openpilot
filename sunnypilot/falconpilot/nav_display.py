@@ -45,7 +45,7 @@ def read_nav(path: str = NAV_PATH) -> dict | None:
       nav = json.load(fh)
   except (OSError, ValueError):
     return None
-  if not isinstance(nav, dict) or not isinstance(nav.get("t"), (int, float)):
+  if not isinstance(nav, dict) or isinstance(nav.get("t"), bool) or not isinstance(nav.get("t"), (int, float)):
     return None
   return nav
 

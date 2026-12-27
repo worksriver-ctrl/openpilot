@@ -258,7 +258,12 @@ def load_state(path: str = STATE_FILE) -> dict:
 
 
 def passes_today(state: dict, today: str) -> int:
-  return int(state.get("passes", 0)) if state.get("date") == today else 0
+  if not isinstance(state, dict) or state.get("date") != today:
+    return 0
+  try:
+    return max(0, int(state.get("passes") or 0))
+  except (TypeError, ValueError):
+    return 0
 
 
 def record_pass(path: str = STATE_FILE) -> None:
@@ -329,6 +334,7 @@ def main() -> int:
   try:
     profile_ready = False
     while not stopping:
+     try:
       if not enabled():
         disconnect()
       else:
@@ -340,7 +346,9 @@ def main() -> int:
         elif profile_ready and should_connect(active, lawson_signal()):
           if connect():
             try_portal_pass()
-      for _ in range(int(POLL_SECONDS)):
+     except Exception:
+      pass  # 一時的な失敗でデーモンを落とさない
+     for _ in range(int(POLL_SECONDS)):
         if stopping:
           break
         time.sleep(1)

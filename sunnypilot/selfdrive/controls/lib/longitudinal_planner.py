@@ -184,7 +184,7 @@ class LongitudinalPlannerSP:
       if turn_cap is not None:
         self.output_v_target = min(self.output_v_target, turn_cap)
       # FalconPilot voice: turn slowdown engaged
-      turn_active = turn_cap is not None
+      turn_active = turn_cap is not None and CS.vEgo > turn_cap + 0.3
       if turn_active and not self._falcon_voice_turn_active:
         try:
           from openpilot.sunnypilot.falconpilot.voice_announce import announce
@@ -202,6 +202,8 @@ class LongitudinalPlannerSP:
         self.output_v_target = min(self.output_v_target, hill["v_cap_ms"])
         self.output_a_target = min(self.output_a_target, 0.0)
     else:
+      self._falcon_voice_turn_active = False
+      self._falcon_voice_speed_up_active = False
       self._speed_limit_link.reset()
       self._residential_cap.reset()
       self._turn_slowdown.reset()
