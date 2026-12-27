@@ -43,12 +43,28 @@ UI_HTML_PATH = Path(__file__).with_name("index.html")
 
 INFO_PARAMS = ("DongleId", "HardwareSerial", "Version", "GitBranch")
 
-# --- Security hardening (Claude review 2026-12-05) ---
-# Only answer clients on loopback, private LAN / tethering and Tailscale (CGNAT 100.64/10, fd7a:115c:a1e0::/48).
-ALLOWED_CLIENT_NETS = tuple(ipaddress.ip_network(n) for n in (
-  "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
-  "::1/128", "fd7a:115c:a1e0::/48",
-))
+# --- Security hardening ---
+# RFC1918 private LAN and CGNAT (100.64/10) are NOT trusted by default: on public Wi-Fi
+# (e.g. Lawson free Wi-Fi) every other customer is also on a private LAN, and CGNAT is
+# shared ISP space, so allowing those ranges exposes this API (pairing endpoint included)
+# to strangers. Default is loopback only. To deliberately expose the API on a trusted
+# network, set FALCONPILOT_ALLOWED_CLIENT_NETS to a comma-separated list of CIDRs
+# (e.g. "192.168.1.0/24" for the home LAN, or the Tailscale range "100.64.0.0/10").
+# Invalid entries are ignored (fail closed).
+def _allowed_client_nets() -> tuple:
+  nets = [ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128")]
+  for entry in os.getenv("FALCONPILOT_ALLOWED_CLIENT_NETS", "").split(","):
+    entry = entry.strip()
+    if not entry:
+      continue
+    try:
+      nets.append(ipaddress.ip_network(entry, strict=False))
+    except ValueError:
+      continue
+  return tuple(nets)
+
+
+ALLOWED_CLIENT_NETS = _allowed_client_nets()
 # Extra browser origins allowed to call the API cross-origin (comma separated), e.g. the APK's bundled UI.
 # Default: none -> only the UI served by this API itself (same origin) can call it from a browser.
 EXTRA_ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in os.getenv("FALCONPILOT_ALLOWED_ORIGINS", "").split(",") if o.strip()}
@@ -340,12 +356,60 @@ def _save_config(data: dict[str, Any]) -> dict[str, Any]:
   return data
 
 
+# DoS bounds: ThreadingHTTPServer spawns an unbounded thread per
+# connection, and without a socket timeout a client that never
+# finishes its headers (slowloris) holds that thread forever.
+MAX_CONCURRENT_CONNECTIONS = 16
+CONNECTION_TIMEOUT_S = 15
+
+
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
   allow_reuse_address = True
   daemon_threads = True
+  request_queue_size = 32
+
+  def __init__(self, *args, **kwargs):
+    self._connection_slots = threading.BoundedSemaphore(MAX_CONCURRENT_CONNECTIONS)
+    super().__init__(*args, **kwargs)
+
+  def process_request(self, request, client_address):
+    if not self._connection_slots.acquire(blocking=False):
+      # At capacity: refuse immediately instead of spawning a thread.
+      try:
+        request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+      except OSError:
+        pass
+      self.shutdown_request(request)
+      return
+    try:
+      super().process_request(request, client_address)
+    except Exception:
+      self._connection_slots.release()
+      raise
+
+  def process_request_thread(self, request, client_address):
+    try:
+      super().process_request_thread(request, client_address)
+    finally:
+      self._connection_slots.release()
+
+  def handle_error(self, request, client_address):
+    # Client disconnects / slowloris timeouts are expected noise;
+    # don't let them flood the log.  Real handler bugs still surface.
+    import sys
+    exc = sys.exc_info()[1]
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout)):
+      return
+    super().handle_error(request, client_address)
 
 
 class FalconPilotHandler(BaseHTTPRequestHandler):
+  # StreamRequestHandler applies this to the socket in setup(), so it
+  # also bounds reading the request line/headers (slowloris), not just
+  # the body.  Previously only do_POST set a timeout, after headers.
+  timeout = CONNECTION_TIMEOUT_S
+
   def log_message(self, format: str, *args: Any) -> None:
     # Keep logs quiet during normal operation to avoid unnecessary I/O on Comma 4
     return
@@ -369,9 +433,10 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
       self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
       self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Falcon-Token")
 
-  # Paths that work before pairing: the UI page itself, the app's reachability probe and the pairing call.
-  # /api/whoami only answers with proofs (see pairing.proofs); it reveals no token and changes nothing.
-  _NO_AUTH_PATHS = {("GET", "/"), ("GET", "/index.html"), ("GET", "/health"), ("GET", "/api/whoami"), ("POST", "/api/pair")}
+  # Paths that work before pairing: the UI page itself, the reachability probe and the pairing call.
+  # /api/whoami requires a valid token: unauthenticated proofs were an oracle that let any
+  # reachable stranger fingerprint the device and learn how many phones are paired.
+  _NO_AUTH_PATHS = {("GET", "/"), ("GET", "/index.html"), ("GET", "/health"), ("POST", "/api/pair")}
 
   def _authorized(self, method: str, path: str) -> bool:
     """Pairing gate (Claude 2026-12-05): every other request needs the token issued at pairing."""
@@ -485,7 +550,14 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
       if not (16 <= len(nonce) <= 64):
         self._send_json(400, {"status": "error", "error": "bad_nonce"})
         return
-      self._send_json(200, {"status": "ok", "service": "falconpilot_api", "proofs": pairing.proofs(nonce)})
+      # Authenticated above; answer only the proof for the caller's own token,
+      # never proofs for other paired phones.
+      token = pairing.token_from_headers(self.headers.get("Cookie"), self.headers.get("X-Falcon-Token"))
+      proof = pairing.proof_for_token(token, nonce)
+      if proof is None:
+        self._send_json(401, {"status": "error", "error": "pairing_required"})
+        return
+      self._send_json(200, {"status": "ok", "service": "falconpilot_api", "proofs": [proof]})
       return
 
     if path == "/api/status":
@@ -719,18 +791,48 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
     self._send_json(404, {"status": "error", "error": "not_found"})
 
 
+DISCOVERY_MIN_INTERVAL_S = 5.0   # per source IP
+DISCOVERY_MAX_SOURCES = 64       # bound the rate-limit table
+
+
+def _discovery_reply_allowed(addr: tuple, last_reply: dict, now: float) -> bool:
+  """Validate a UDP discovery source before replying.
+
+  The source must be an allowed client (same allowlist as HTTP: loopback by default,
+  private LAN / CGNAT only when explicitly configured), must not be unspecified,
+  broadcast or multicast (spoofed-source reflection), and is rate-limited per IP.
+  Updates last_reply when a reply is allowed."""
+  try:
+    ip = ipaddress.ip_address(addr[0])
+  except (ValueError, IndexError, TypeError):
+    return False
+  if ip.is_unspecified or ip.is_multicast or str(ip) == "255.255.255.255":
+    return False
+  if not _is_allowed_client(str(ip)):
+    return False
+  key = str(ip)
+  if now - last_reply.get(key, float("-inf")) < DISCOVERY_MIN_INTERVAL_S:
+    return False
+  if len(last_reply) >= DISCOVERY_MAX_SOURCES and key not in last_reply:
+    oldest = min(last_reply, key=last_reply.get)
+    del last_reply[oldest]
+  last_reply[key] = now
+  return True
+
+
 def _run_udp_discovery_responder(stop_event: threading.Event) -> None:
-  """Reply to LAN/tethering UDP broadcast 'FALCONPILOT_DISCOVER' so apps find Comma 4 with zero IP setup."""
+  """Reply to UDP 'FALCONPILOT_DISCOVER' from allowed clients only (see _discovery_reply_allowed)."""
   sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
   try:
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("0.0.0.0", DISCOVERY_PORT))
     sock.settimeout(1.0)
     reply = json.dumps({"service": "falconpilot_api", "port": PORT}).encode("utf-8")
+    last_reply: dict[str, float] = {}
     while not stop_event.is_set():
       try:
         data, addr = sock.recvfrom(256)
-        if data.strip() == b"FALCONPILOT_DISCOVER":
+        if data.strip() == b"FALCONPILOT_DISCOVER" and _discovery_reply_allowed(addr, last_reply, time.monotonic()):
           sock.sendto(reply, addr)
       except socket.timeout:
         continue

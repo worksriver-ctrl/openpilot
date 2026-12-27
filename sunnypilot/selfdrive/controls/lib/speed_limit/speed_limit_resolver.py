@@ -121,12 +121,38 @@ class SpeedLimitResolver:
     self._reset_limit_sources(SpeedLimitSource.map)
     self._process_map_data(sm)
 
+  def _gps_fix_age_s(self, sm: messaging.SubMaster) -> float | None:
+    """Age of the GPS fix in seconds, or None if unusable.
+
+    unixTimestampMillis is Unix epoch time, so it must be compared
+    against time.time(), not time.monotonic() (the old comparison was
+    always hugely negative and never rejected stale fixes).  Also
+    require fresh receipt of both the GPS and liveMapDataSP messages
+    when recv_time is available: a dead publisher leaves valid=True
+    on a frozen message forever."""
+    try:
+      ts_ms = float(sm[self._gps_location_service].unixTimestampMillis)
+    except (TypeError, ValueError, AttributeError):
+      return None
+    if ts_ms <= 0:
+      return None
+    age = time.time() - ts_ms * 1e-3
+    # Allow small clock skew; a fix far in the future is not usable.
+    if age < -5.0 or age > LIMIT_MAX_MAP_DATA_AGE:
+      return None
+    recv_time = getattr(sm, 'recv_time', None)
+    if isinstance(recv_time, dict):
+      now = time.monotonic()
+      for service, max_age in ((self._gps_location_service, 3.0), ('liveMapDataSP', 3.0)):
+        received = recv_time.get(service)
+        if not isinstance(received, (int, float)) or not (0.0 <= now - received <= max_age):
+          return None
+    return max(0.0, age)
+
   def _process_map_data(self, sm: messaging.SubMaster) -> None:
-    gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
-    gps_fix_age = time.monotonic() - gps_data.unixTimestampMillis * 1e-3
-    if gps_fix_age > LIMIT_MAX_MAP_DATA_AGE:
+    if self._gps_fix_age_s(sm) is None:
       return
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
@@ -135,10 +161,10 @@ class SpeedLimitResolver:
     self._calculate_map_data_limits(sm, speed_limit, next_speed_limit)
 
   def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float) -> None:
-    gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
-    distance_since_fix = self.v_ego * (time.monotonic() - gps_data.unixTimestampMillis * 1e-3)
+    fix_age = self._gps_fix_age_s(sm)
+    distance_since_fix = self.v_ego * fix_age if fix_age is not None else 0.
     distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - distance_since_fix)
 
     self.limit_solutions[SpeedLimitSource.map] = speed_limit

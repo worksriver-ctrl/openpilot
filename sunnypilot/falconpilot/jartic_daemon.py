@@ -11,7 +11,13 @@ set False to disable). Missing data dir -> exits quietly.
 """
 from __future__ import annotations
 
+import math
 import time
+
+# A GPS message whose publisher died keeps hasFix/valid on the last
+# fix forever; announcing/logging from that frozen position is wrong.
+# gpsLocationExternal is 10 Hz, gpsLocation 1 Hz; 2 s covers both.
+GPS_MAX_AGE_S = 2.0
 
 try:
   from openpilot.sunnypilot.falconpilot.jartic import JarticData
@@ -26,6 +32,33 @@ def enabled():
     return True if v is None else bool(v)
   except Exception:
     return True
+
+
+def fresh_gps(sm, now):
+  """Newest usable GPS fix, or None.  Requires valid + hasFix + a
+  receipt age within GPS_MAX_AGE_S + finite, in-range fields."""
+  for key in ("gpsLocationExternal", "gpsLocation"):
+    try:
+      if not sm.valid[key]:
+        continue
+      age = now - sm.recv_time[key]
+      if not (0.0 <= age <= GPS_MAX_AGE_S):
+        continue
+      gps = sm[key]
+      if not gps.hasFix:
+        continue
+      lat, lon = float(gps.latitude), float(gps.longitude)
+      heading, speed = float(gps.bearingDeg), float(gps.speed)
+    except Exception:
+      continue
+    if not all(math.isfinite(v) for v in (lat, lon, heading, speed)):
+      continue
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+      continue
+    if lat == 0.0 and lon == 0.0:
+      continue
+    return gps
+  return None
 
 
 def format_line(lat, lon, heading, speed_mps, data):
@@ -86,11 +119,7 @@ def main():
     now = time.monotonic()
     if now - last < 1.0:
       continue
-    gps = None
-    for key in ("gpsLocationExternal", "gpsLocation"):
-      if sm.valid[key] and sm[key].hasFix:
-        gps = sm[key]
-        break
+    gps = fresh_gps(sm, now)
     if gps is None or not enabled():
       continue
     last = now

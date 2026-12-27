@@ -29,7 +29,9 @@ CODE_TTL_S = 10 * 60
 MAX_WRONG = 5
 MAX_USES = 4          # one code can pair a few browsers (e.g. Chrome + app, Wi-Fi + Tailscale address)
 MAX_TOKENS = 20
-TOKEN_MAX_AGE_S = 365 * 24 * 3600
+# Short-lived on purpose: the token travels over plaintext HTTP on the LAN, so a captured
+# token must not stay valid for a year. Re-pairing (new code via shell) renews it.
+TOKEN_MAX_AGE_S = 30 * 24 * 3600
 
 _lock = threading.Lock()
 _cache: dict = {"key": None, "hashes": frozenset()}
@@ -87,19 +89,15 @@ def is_valid_token(token: str | None) -> bool:
   return ok
 
 
-def proofs(nonce: bytes) -> list[str]:
-  """Show that this device holds the paired tokens without revealing them (Claude 2026-12-06).
+def proof_for_token(token: str | None, nonce: bytes) -> str | None:
+  """Proof for the caller's own token only: HMAC-SHA256(key = sha256(token), message = nonce).
 
-  For each paired token: HMAC-SHA256(key = sha256(token), message = nonce). The phone knows its own token,
-  computes the same value and so recognises the real Comma 4 on any address (home Wi-Fi, tethering) before
-  it sends the token there. Sorted so the order says nothing about which token is which."""
-  out=[]
-  for h in _token_hashes():
-    try:
-      out.append(hmac.new(bytes.fromhex(h), nonce, hashlib.sha256).hexdigest())
-    except ValueError:
-      continue
-  return sorted(out)
+  Returns None unless the presented token is a currently valid paired token. The previous
+  unauthenticated proofs() answered for every paired token, letting any reachable stranger
+  fingerprint the device and count paired phones; that oracle is removed."""
+  if not is_valid_token(token):
+    return None
+  return hmac.new(bytes.fromhex(_sha(token)), nonce, hashlib.sha256).hexdigest()
 
 
 def token_from_headers(cookie_header: str | None, token_header: str | None) -> str | None:
@@ -153,8 +151,11 @@ def try_pair(code: str, label: str = "") -> tuple[str, str | None, int]:
     token = secrets.token_urlsafe(32)
     data = _read_json(TOKENS_PATH, {"tokens": []})
     raw = data.get("tokens", []) if isinstance(data, dict) else []
-    toks = [t for t in raw if isinstance(t, dict)] if isinstance(raw, list) else []
-    toks.append({"sha256": _sha(token), "created": time.time(), "label": str(label or "")[:80]})
+    now = time.time()
+    toks = [t for t in raw if isinstance(t, dict) and isinstance(t.get("created"), (int, float))
+            and not isinstance(t.get("created"), bool) and now - float(t["created"]) < TOKEN_MAX_AGE_S] \
+      if isinstance(raw, list) else []
+    toks.append({"sha256": _sha(token), "created": now, "label": str(label or "")[:80]})
     _write_json(TOKENS_PATH, {"tokens": toks[-MAX_TOKENS:]})
     return "ok", token, MAX_WRONG - wrong
 

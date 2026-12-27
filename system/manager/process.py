@@ -59,6 +59,21 @@ def join_process(process: Process, timeout: float) -> None:
     time.sleep(0.001)
 
 
+# Crash-restart backoff: a process that keeps dying immediately must
+# not be restarted in a tight loop (CPU/log spam, battery drain).
+# First crash restarts at once (transient faults recover fast);
+# repeated quick crashes back off exponentially up to the cap.  A run
+# that survives RESTART_STABLE_S resets the backoff.
+RESTART_STABLE_S = 60.0
+RESTART_MAX_DELAY_S = 60.0
+
+
+def _restart_delay_s(quick_crashes: int) -> float:
+  if quick_crashes <= 0:
+    return 0.0
+  return min(RESTART_MAX_DELAY_S, float(2 ** min(quick_crashes, 6)))
+
+
 class ManagerProcess(ABC):
   daemon = False
   sigkill = False
@@ -68,6 +83,10 @@ class ManagerProcess(ABC):
   name = ""
   shutting_down = False
   restart_if_crash = False
+  # backoff state (instance attributes shadow these defaults)
+  _started_at: float | None = None
+  _quick_crashes = 0
+  _next_restart_at = 0.0
 
   @abstractmethod
   def prepare(self) -> None:
@@ -165,6 +184,7 @@ class NativeProcess(ManagerProcess):
     self.proc = Process(name=self.name, target=self.launcher, args=(self.cmdline, cwd, self.name))
     self.proc.start()
     self.shutting_down = False
+    self._started_at = time.monotonic()
 
 
 class PythonProcess(ManagerProcess):
@@ -201,6 +221,7 @@ class PythonProcess(ManagerProcess):
     self.proc = Process(name=self.name, target=self.launcher, args=(self.module, self.name))
     self.proc.start()
     self.shutting_down = False
+    self._started_at = time.monotonic()
 
 
 class DaemonProcess(ManagerProcess):
@@ -255,13 +276,31 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, params=None
     not_run = []
 
   running = []
+  now = time.monotonic()
   for p in procs:
     if p.enabled and p.name not in not_run and p.should_run(started, params, CP):
       if p.restart_if_crash and p.proc is not None and not p.proc.is_alive():
-        cloudlog.error(f'Restarting {p.name} (exitcode {p.proc.exitcode})')
-        p.restart()
+        if p._next_restart_at <= 0.0:
+          # First detection of this crash: decide the delay from how
+          # long the process survived.  A stable run resets backoff.
+          runtime = now - p._started_at if p._started_at is not None else RESTART_STABLE_S
+          if runtime >= RESTART_STABLE_S:
+            p._quick_crashes = 0
+          delay = _restart_delay_s(p._quick_crashes)
+          p._quick_crashes += 1
+          p._next_restart_at = now + delay
+          if delay > 0:
+            cloudlog.error(f'{p.name} crashed (exitcode {p.proc.exitcode}, ran {runtime:.1f}s); '
+                           f'restart in {delay:.0f}s (quick crashes: {p._quick_crashes})')
+        if now >= p._next_restart_at:
+          cloudlog.error(f'Restarting {p.name} (exitcode {p.proc.exitcode})')
+          p._next_restart_at = 0.0
+          p.restart()
+        # else: backing off; proc is dead but non-None, so the start()
+        # below is a no-op until the delay elapses.
       running.append(p)
     else:
+      p._next_restart_at = 0.0
       p.stop(block=False)
 
   for p in running:

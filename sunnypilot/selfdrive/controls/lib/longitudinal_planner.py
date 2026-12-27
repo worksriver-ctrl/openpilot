@@ -132,8 +132,12 @@ class LongitudinalPlannerSP:
     if long_enabled and not long_override:
       map_data = sm['liveMapDataSP']
       # liveMapDataSP message valid == gpsOK (base_map_data.py);
-      # without it map values may be frozen at the last fix.
-      gps_ok = bool(sm.valid['liveMapDataSP'])
+      # without it map values may be frozen at the last fix.  valid
+      # alone is not enough: if the publisher dies, valid stays True
+      # on the last message forever, so also require a fresh receipt
+      # (1 Hz service; 3 s = three missed messages).
+      map_recv_age = time.monotonic() - sm.recv_time['liveMapDataSP']
+      gps_ok = bool(sm.valid['liveMapDataSP']) and 0.0 <= map_recv_age <= 3.0
       res_cap = self._residential_cap.update(
         v_ego_ms=CS.vEgo, v_target_ms=v_cruise,
         long_enabled=long_enabled, long_override=long_override,
@@ -202,7 +206,8 @@ class LongitudinalPlannerSP:
       hill = self._hill_hold.update(
         v_ego_ms=CS.vEgo, a_ego_ms2=CS.aEgo,
         long_enabled=long_enabled,
-        gas_pressed=CS.gasPressed, brake_pressed=CS.brakePressed)
+        gas_pressed=CS.gasPressed, brake_pressed=CS.brakePressed,
+        now=time.monotonic())
       if hill["v_cap_ms"] is not None:
         self.output_v_target = min(self.output_v_target, hill["v_cap_ms"])
         self.output_a_target = min(self.output_a_target, 0.0)
