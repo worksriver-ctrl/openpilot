@@ -56,6 +56,8 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.warningImmediate: ("warning_immediate.wav", None, MAX_VOLUME),
 
   **sound_list_sp,
+  # FalconPilot: 一時停止案内ボイス（女性音声）
+  9001: ("falcon_stop_ahead.wav", 1, MAX_VOLUME),
 }
 if HARDWARE.get_device_type() == "tizi":
   sound_list.update({
@@ -99,7 +101,17 @@ class Soundd(QuietMode):
     for sound in sound_list:
       filename, play_count, volume = sound_list[sound]
 
-      with wave.open(BASEDIR + "/selfdrive/assets/sounds/" + filename, 'r') as wavefile:
+      path = BASEDIR + "/selfdrive/assets/sounds/" + filename
+      if filename == "falcon_stop_ahead.wav":
+        # FalconPilot: ボイスはbase64同梱から復元（バイナリpush不可のため）
+        import base64, os
+        if not os.path.exists(path):
+          src = BASEDIR + "/sunnypilot/falconpilot/falcon_stop_ahead.wav.b64"
+          with open(src) as f:
+            data = base64.b64decode(f.read())
+          with open(path, "wb") as f:
+            f.write(data)
+      with wave.open(path, 'r') as wavefile:
         assert wavefile.getnchannels() == 1
         assert wavefile.getsampwidth() == 2
         assert wavefile.getframerate() == SAMPLE_RATE
@@ -174,7 +186,7 @@ class Soundd(QuietMode):
       kind = chime_kind(content)
       # 一時停止案内は prompt（中音）、失敗は低い音、成功は高い音
       alert = (AudibleAlertSP.promptSingleLow if kind == "fail"
-               else AudibleAlert.prompt if kind == "stop"
+               else 9001 if kind == "stop"
                else AudibleAlertSP.promptSingleHigh)
       if self.current_alert == AudibleAlert.none and self.should_play_sound(alert):
         self.current_alert = alert
