@@ -206,7 +206,7 @@ def get_curve_profile(path: Path | None = None) -> CurveProfile:
 def get_traffic_light_profile(path: Path | None = None) -> TrafficLightProfile:
   cfg = load_falconpilot_config(path)
   tl = cfg.get("traffic_light") if isinstance(cfg, dict) else None
-  enabled = bool(tl.get("enabled", True)) if isinstance(tl, dict) else True
+  enabled = tl.get("enabled", True) is True if isinstance(tl, dict) else True
   caution = tl.get("caution") if isinstance(tl, dict) else None
   if not isinstance(caution, str) or caution not in _TL_BASE_PROFILES:
     caution = DEFAULT_TL_CAUTION
@@ -237,7 +237,7 @@ def get_traffic_light_profile(path: Path | None = None) -> TrafficLightProfile:
 def get_stop_smooth_profile(path: Path | None = None) -> StopSmoothProfile:
   cfg = load_falconpilot_config(path)
   sl = cfg.get("stop_line") if isinstance(cfg, dict) else None
-  enabled = bool(sl.get("enabled", True)) if isinstance(sl, dict) else True
+  enabled = sl.get("enabled", True) is True if isinstance(sl, dict) else True
   if not enabled:
     return _STOP_SMOOTH_PROFILES["normal"]
   mode = sl.get("jerk_smooth") if isinstance(sl, dict) else None
@@ -298,7 +298,7 @@ def apply_low_speed_smoothing(
       smoothed = max(output_a_target, soft_floor)
       if prev_output_a_target > smoothed:
         smoothed = max(smoothed, prev_output_a_target - stop_p.max_decel_step)
-      return smoothed
+      return min(smoothed, 0.0)  # 制動要求を加速へ反転させない
 
   tl_p = get_traffic_light_profile(path)
   if tl_p.green_smooth_launch and output_a_target > 0.0 and v_ego < 3.5:
@@ -312,7 +312,7 @@ def apply_low_speed_smoothing(
 def get_residential_limit_profile(path: Path | None = None) -> ResidentialLimitProfile:
   cfg = load_falconpilot_config(path)
   res = cfg.get("residential_zone") if isinstance(cfg, dict) else None
-  enabled = bool(res.get("enabled", True)) if isinstance(res, dict) else True
+  enabled = res.get("enabled", True) is True if isinstance(res, dict) else True
   zero_plus = bool(res.get("zero_plus_offset_in_zone30", True)) if isinstance(res, dict) else True
   try:
     cap_kph = float(res.get("cap_kph", 30.0)) if isinstance(res, dict) else 30.0

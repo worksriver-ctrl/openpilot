@@ -189,7 +189,7 @@ class SpeedLimitResolver:
 
     # Japan 2026-09 residential road (no centerline) 30 km/h guard & zone-30 zero-plus-offset
     try:
-      md = sm[modelV2]
+      md = sm['modelV2']
       centerline_prob = float(md.laneLineProbs[2]) if len(md.laneLineProbs) > 2 else None
       road_width_m = (
         abs(float(md.roadEdges[1].y[0]) - float(md.roadEdges[0].y[0]))
