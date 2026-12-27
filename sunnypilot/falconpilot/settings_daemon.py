@@ -112,8 +112,7 @@ def apply_with_io(values, read, write):
       old[key] = read(key)
     except Exception:
       return None
-    if old[key] is _MISSING:
-      return None
+    # 未設定キーは初回書込みを許可（ロールバック対象外）
   written = []
   for key, v in stored.items():
     try:
@@ -122,6 +121,8 @@ def apply_with_io(values, read, write):
       ok = False
     if not ok:
       for done in reversed(written):
+        if old[done] is _MISSING:
+          continue
         try:
           write(done, old[done])
         except Exception:

@@ -448,7 +448,8 @@ class SpeedLimitLink:
       self._held_limit_until = now + LIMIT_HOLD_S
       self._held_limit_source = limit_source
     elif self.following and self._held_limit_ms is not None and now <= self._held_limit_until \
-        and (gps_ok or self._held_limit_source != "map"):
+        and (gps_ok or self._held_limit_source != "map") \
+        and (self._held_limit_ms >= v_cruise - FOLLOW_TOLERANCE_MS or self._down_cap_ms is not None):
       limit = self._held_limit_ms  # bridge flicker while following
       limit_source = self._held_limit_source
     elif self.following:

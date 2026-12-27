@@ -233,7 +233,7 @@ def probe_portal() -> tuple[bool, str, str]:
 def fetch(url: str) -> tuple[str, str]:
   req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
   with urllib.request.urlopen(req, timeout=15) as resp:
-    return resp.geturl(), resp.read().decode("utf-8", "replace")
+    return resp.geturl(), resp.read(262144).decode("utf-8", "replace")
 
 
 def submit_form(base_url: str, form: PortalForm) -> bool:

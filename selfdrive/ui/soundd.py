@@ -188,7 +188,6 @@ class Soundd(QuietMode):
         return
       if not should_chime(None, content):  # 鮮度チェックのみ
         return
-      self._falcon_chime_revision = key
       # 成功は高い音、失敗・保留は低い音で区別する
       kind = chime_kind(content)
       voice_alerts = {"voice_stop": 9001, "voice_turn": 9002,

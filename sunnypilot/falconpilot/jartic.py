@@ -126,6 +126,12 @@ class _SegmentIndex:
         self.grid.setdefault(cell, []).append(seg)
 
   def nearest_segment(self, lat, lon, max_dist_m=30.0):
+    try:
+      lat, lon = float(lat), float(lon)
+    except (TypeError, ValueError):
+      return None
+    if not all(v == v and abs(v) != float("inf") for v in (lat, lon)):
+      return None
     """(dist_m, direction_deg, value) of closest segment edge, or None.
     direction is the polyline order direction of that edge."""
     best = None
@@ -179,12 +185,16 @@ class JarticData:
   def wrong_way(self, lat, lon, heading_deg, max_dist_m=25.0):
     """True only when on a one-way segment travelling against its
     permitted direction. None when no segment is close enough."""
+    if heading_deg != heading_deg or abs(heading_deg) == float("inf"):
+      return None
     hit = self.oneway.nearest_segment(lat, lon, max_dist_m)
     if hit is None:
       return None
     return _angle_diff(hit[1], heading_deg) > 120.0
 
   def speed_limit_kph(self, lat, lon, heading_deg, max_dist_m=30.0):
+    if heading_deg != heading_deg or abs(heading_deg) == float("inf"):
+      return None
     hit = self.speed.nearest_segment(lat, lon, max_dist_m)
     if hit is None or _angle_diff(hit[1], heading_deg) > 60.0:
       return None

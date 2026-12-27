@@ -33,11 +33,11 @@ def main():
   rb = apply_with_io({"noVideoUpload": True, "curveSpeedOffsetKph": -3}, read, write)
   assert rb == {"noVideoUpload": True, "curveSpeedOffsetKph": -3}
   assert store["noVideoUpload"] is False  # OnroadUploads=False
-  # 4 旧値が読めないキーは書込み前に中止（部分適用なし）
+  # 4 未設定キーは初回書込みを許可（全体不適用にしない）
   store, read, write = fake_io({"curveSpeedOffsetKph": -5})
   assert apply_with_io({"curveSpeedOffsetKph": -3, "turnSpeedKph": 15},
-                       read, write) is None
-  assert store == {"curveSpeedOffsetKph": -5}
+                       read, write) == {"curveSpeedOffsetKph": -3, "turnSpeedKph": 15}
+  assert store == {"curveSpeedOffsetKph": -3, "turnSpeedKph": 15}
   # 5 異常値は全体不適用
   store, read, write = fake_io({"curveSpeedOffsetKph": -5})
   assert apply_with_io({"curveSpeedOffsetKph": 5}, read, write) is None
