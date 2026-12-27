@@ -242,6 +242,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"FalconVoiceSpeedUpEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"FalconVoiceLaneChangeEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"FalconVoiceLeadEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"FalconVoiceResidentialEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
 
     // Backup Manager params
     {"BackupManager_CreateBackup", {PERSISTENT, BOOL}},

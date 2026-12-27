@@ -66,6 +66,7 @@ class LongitudinalPlannerSP:
     self._traffic_light_log_enabled = False
     self._falcon_voice_turn_active = False
     self._falcon_voice_speed_up_active = False
+    self._falcon_voice_residential_active = False
     self._falcon_voice_last = {}
 
   def _refresh_falcon_caps(self) -> None:
@@ -148,6 +149,17 @@ class LongitudinalPlannerSP:
         map_limit_ahead_distance_m=map_data.speedLimitAheadDistance if map_data.speedLimitAheadValid else None,
         now=time.monotonic(),
       )
+      # FalconPilot voice: residential cap engaged (entered life road)
+      residential_active = bool(self._residential_cap.active)
+      if residential_active and not self._falcon_voice_residential_active:
+        if time.monotonic() - self._falcon_voice_last.get("residential", -1e9) > 30.0:
+          self._falcon_voice_last["residential"] = time.monotonic()
+          try:
+            from openpilot.sunnypilot.falconpilot.voice_announce import announce
+            announce(self._falcon_params, "residential")
+          except Exception:
+            pass
+      self._falcon_voice_residential_active = residential_active
       # Everything except the driver set speed constrains the link.
       other_cap = min(self.scc.vision.output_v_target, self.scc.map.output_v_target,
                       self.sla.output_v_target,
@@ -214,6 +226,7 @@ class LongitudinalPlannerSP:
     else:
       self._falcon_voice_turn_active = False
       self._falcon_voice_speed_up_active = False
+      self._falcon_voice_residential_active = False
       self._speed_limit_link.reset()
       self._residential_cap.reset()
       self._turn_slowdown.reset()

@@ -15,7 +15,7 @@ FRESH_S = 10.0
 
 
 def format_request(revision, now=None, kind="ok"):
-  kind = kind if kind in ("fail", "stop", "voice_stop", "voice_turn", "voice_speed_up", "voice_lane_change", "voice_lead") else "ok"
+  kind = kind if kind in ("fail", "stop", "voice_stop", "voice_turn", "voice_speed_up", "voice_lane_change", "voice_lead", "voice_residential") else "ok"
   return f"{int(revision)} {int(time.time() if now is None else now)} {kind}"
 
 
@@ -24,7 +24,7 @@ def parse_request(content):
     parts = str(content).strip().split()
     if len(parts) == 2:  # 旧形式は成功音
       return int(parts[0]), int(parts[1])
-    if len(parts) == 3 and parts[2] in ("ok", "fail", "stop", "voice_stop", "voice_turn", "voice_speed_up", "voice_lane_change", "voice_lead"):
+    if len(parts) == 3 and parts[2] in ("ok", "fail", "stop", "voice_stop", "voice_turn", "voice_speed_up", "voice_lane_change", "voice_lead", "voice_residential"):
       return int(parts[0]), int(parts[1])
     return None
   except Exception:
@@ -66,7 +66,7 @@ def read_request(params, kind=None):
       return _read_fallback(params, f"{CHIME_KEY}_{kind}")
     # kind別スロットから最も新しい鮮度内要求を返す（単一スロット競合回避）
     best = None
-    for k in ("voice_stop", "fail", "voice_turn", "voice_speed_up", "voice_lane_change", "voice_lead", "ok", "stop"):
+    for k in ("voice_stop", "fail", "voice_turn", "voice_speed_up", "voice_lane_change", "voice_lead", "voice_residential", "ok", "stop"):
       content = _read_fallback(params, f"{CHIME_KEY}_{k}")
       parsed = parse_request(content)
       if parsed and should_chime(None, content) and (best is None or parsed[1] > parse_request(best)[1]):

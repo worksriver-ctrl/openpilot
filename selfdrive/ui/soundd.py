@@ -62,6 +62,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   9003: ("falcon_voice_speed_up.wav", 1, MAX_VOLUME),
   9004: ("falcon_voice_lane_change.wav", 1, MAX_VOLUME),
   9005: ("falcon_voice_lead.wav", 1, MAX_VOLUME),
+  9006: ("falcon_voice_residential.wav", 1, MAX_VOLUME),
 }
 if HARDWARE.get_device_type() == "tizi":
   sound_list.update({
@@ -192,7 +193,7 @@ class Soundd(QuietMode):
       kind = chime_kind(content)
       voice_alerts = {"voice_stop": 9001, "voice_turn": 9002,
                       "voice_speed_up": 9003, "voice_lane_change": 9004,
-                      "voice_lead": 9005, "stop": 9001}
+                      "voice_lead": 9005, "voice_residential": 9006, "stop": 9001}
       alert = (AudibleAlertSP.promptSingleLow if kind == "fail"
                else voice_alerts.get(kind, AudibleAlertSP.promptSingleHigh))
       if self.current_alert == AudibleAlert.none and self.should_play_sound(alert):

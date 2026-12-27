@@ -45,6 +45,7 @@ ALLOWED = {
   "voiceSpeedUp": ("bool", None, None, "FalconVoiceSpeedUpEnabled"),
   "voiceLaneChange": ("bool", None, None, "FalconVoiceLaneChangeEnabled"),
   "voiceLead": ("bool", None, None, "FalconVoiceLeadEnabled"),
+  "voiceResidential": ("bool", None, None, "FalconVoiceResidentialEnabled"),
 }
 INVERTED = {"noVideoUpload"}
 

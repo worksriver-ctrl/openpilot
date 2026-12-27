@@ -14,6 +14,7 @@ VOICE_PARAMS = {
   "speed_up": "FalconVoiceSpeedUpEnabled",
   "lane_change": "FalconVoiceLaneChangeEnabled",
   "lead": "FalconVoiceLeadEnabled",
+  "residential": "FalconVoiceResidentialEnabled",
 }
 
 _revision = [int(time.time())]
