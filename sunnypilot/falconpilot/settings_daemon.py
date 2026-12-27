@@ -36,7 +36,7 @@ ALLOWED = {
   "noVideoUpload": ("bool", None, None, "OnroadUploads"),  # 反転: True=上げない
   "logOnlyPhone": ("bool", None, None, None),
   "deviceLink": ("bool", None, None, "FalconPilotPairingEnabled"),
-  "tailscale": ("bool", None, None, None),
+  "tailscale": ("bool", None, None, "FalconTailscaleEnabled"),
   "greenLightNotice": ("bool", None, None, None),
   "leadChime": ("bool", None, None, "FalconLeadChimeEnabled"),
   "lawsonWifi": ("bool", None, None, "FalconLawsonWifiEnabled"),

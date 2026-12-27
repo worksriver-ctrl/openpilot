@@ -63,7 +63,29 @@ def _write_login_url(text: str) -> None:
       return
 
 
+_params = None
+
+
+def enabled() -> bool:
+  """App toggle FalconTailscaleEnabled.  Default ON."""
+  global _params
+  try:
+    if _params is None:
+      from openpilot.common.params import Params
+      _params = Params()
+    from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool
+    return get_bool(_params, "FalconTailscaleEnabled", default=True)
+  except Exception:
+    return True
+
+
 def main() -> int:
+  if not enabled():
+    print("tailscale_daemon: disabled by app toggle", flush=True)
+    # Stay alive offroad so toggling back ON in the app takes effect
+    # on the next offroad start without a manager restart loop.
+    while not enabled():
+      time.sleep(5)
   if not (os.path.isfile(TAILSCALED) and os.access(TAILSCALED, os.X_OK)):
     print("tailscale_daemon: binary missing, see TAILSCALE.md", flush=True)
     return 0  # fail quiet; process_config only registers us if present
@@ -96,6 +118,9 @@ def main() -> int:
 
   try:
     while not stopping and child.poll() is None:
+      if not enabled():
+        print("tailscale_daemon: disabled by app toggle, stopping", flush=True)
+        break
       if up is not None and up.poll() is None and up.stdout:
         ready, _, _ = select.select([up.stdout], [], [], 0.5)
         if ready:

@@ -230,6 +230,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // FalconPilot traffic-light log-only validation: detector +
     // shadow control + log file, never brakes.  Default OFF.
     {"FalconTrafficLightLogEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // FalconPilot residential cap speed, lead chime, Lawson Wi-Fi, Tailscale
+    {"FalconResidentialSpeedKph", {PERSISTENT | BACKUP, INT, "30"}},
+    {"FalconLeadChimeEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"FalconLawsonWifiEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"FalconTailscaleEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
 
     // Backup Manager params
     {"BackupManager_CreateBackup", {PERSISTENT, BOOL}},
