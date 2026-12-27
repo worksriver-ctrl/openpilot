@@ -49,13 +49,13 @@ ALLOWED = {
 INVERTED = {"noVideoUpload"}
 
 def validate(values):
-  if not isinstance(values, dict) or not values or len(values) > len(ALLOWED):
+  if not isinstance(values, dict) or not values:
     return None
   out = {}
   for k, v in values.items():
     spec = ALLOWED.get(k)
     if spec is None:
-      return None
+      continue  # 未知キーは無視（旧版ロールバックで同期全停止しない）
     if spec[0] == "bool":
       if not isinstance(v, bool):
         return None

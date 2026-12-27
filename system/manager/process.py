@@ -180,7 +180,14 @@ class PythonProcess(ManagerProcess):
   def prepare(self) -> None:
     if self.enabled:
       cloudlog.info(f"preimporting {self.module}")
-      importlib.import_module(self.module)
+      try:
+        importlib.import_module(self.module)
+      except Exception:
+        if "falcon" in self.module or "tailscale" in self.module or "lawson" in self.module or "jartic" in self.module:
+          cloudlog.exception(f"disabling {self.name}: preimport failed")
+          self.enabled = False
+        else:
+          raise
 
   def start(self) -> None:
     # In case we only tried a non blocking stop we need to stop it before restarting

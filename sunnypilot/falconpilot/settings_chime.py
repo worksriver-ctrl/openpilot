@@ -54,14 +54,23 @@ def request_chime(params, revision, kind="ok"):
   """反映成功後に呼ぶ。失敗しても設定反映自体は止めない。"""
   try:
     from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import _write_fallback
-    return bool(_write_fallback(params, CHIME_KEY, format_request(revision, kind=kind)))
+    return bool(_write_fallback(params, f"{CHIME_KEY}_{kind}", format_request(revision, kind=kind)))
   except Exception:
     return False
 
 
-def read_request(params):
+def read_request(params, kind=None):
   try:
     from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import _read_fallback
-    return _read_fallback(params, CHIME_KEY)
+    if kind:
+      return _read_fallback(params, f"{CHIME_KEY}_{kind}")
+    # kind別スロットから最も新しい鮮度内要求を返す（単一スロット競合回避）
+    best = None
+    for k in ("voice_stop", "fail", "voice_turn", "voice_speed_up", "voice_lane_change", "voice_lead", "ok", "stop"):
+      content = _read_fallback(params, f"{CHIME_KEY}_{k}")
+      parsed = parse_request(content)
+      if parsed and should_chime(None, content) and (best is None or parsed[1] > parse_request(best)[1]):
+        best = content
+    return best or _read_fallback(params, CHIME_KEY)
   except Exception:
     return None
