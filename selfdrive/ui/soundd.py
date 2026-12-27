@@ -171,7 +171,10 @@ class Soundd(QuietMode):
         return
       self._falcon_chime_revision = key
       # 成功は高い音、失敗・保留は低い音で区別する
-      alert = (AudibleAlertSP.promptSingleLow if chime_kind(content) == "fail"
+      kind = chime_kind(content)
+      # 一時停止案内は prompt（中音）、失敗は低い音、成功は高い音
+      alert = (AudibleAlertSP.promptSingleLow if kind == "fail"
+               else AudibleAlert.prompt if kind == "stop"
                else AudibleAlertSP.promptSingleHigh)
       if self.current_alert == AudibleAlert.none and self.should_play_sound(alert):
         self.current_alert = alert

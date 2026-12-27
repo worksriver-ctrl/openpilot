@@ -38,6 +38,32 @@ def format_line(lat, lon, heading, speed_mps, data):
           f"noentry_m={fmt(noentry)} wrong_way={wrong} limit_kph={fmt(limit)}")
 
 
+class StopAnnouncer:
+  """Announce once when a stop point comes within range ahead.
+  Rearms after passing it (no stop ahead / far again)."""
+  TRIGGER_M = 80.0
+  MIN_M = 12.0
+  COOLDOWN_S = 20.0
+
+  def __init__(self):
+    self._announced = False
+    self._last_t = None
+
+  def update(self, stop_m, speed_mps, now):
+    if stop_m is None or stop_m > 150.0:
+      self._announced = False
+      return False
+    if self._announced or speed_mps * 3.6 < 5.0:
+      return False
+    if not (self.MIN_M <= stop_m <= self.TRIGGER_M):
+      return False
+    if self._last_t is not None and now - self._last_t < self.COOLDOWN_S:
+      return False
+    self._announced = True
+    self._last_t = now
+    return True
+
+
 def main():
   data = JarticData()
   if not data.available:
@@ -47,6 +73,8 @@ def main():
   sm = messaging.SubMaster(["gpsLocationExternal", "gpsLocation"])
   print("falcon jartic: log-only daemon started", flush=True)
   last = 0.0
+  announcer = StopAnnouncer()
+  revision = int(time.time())
   while True:
     sm.update(1000)
     now = time.monotonic()
@@ -62,6 +90,16 @@ def main():
     last = now
     print(format_line(gps.latitude, gps.longitude, gps.bearingDeg,
                       gps.speed, data), flush=True)
+    stop_m = data.stop_ahead_m(gps.latitude, gps.longitude, gps.bearingDeg)
+    if announcer.update(stop_m, gps.speed, now):
+      revision += 1
+      try:
+        from openpilot.common.params import Params
+        from sunnypilot.falconpilot.settings_chime import request_chime
+        request_chime(Params(), revision, kind="stop")
+        print(f"falcon jartic: stop announce chime stop_m={stop_m:.0f}", flush=True)
+      except Exception:
+        pass
 
 
 if __name__ == "__main__":
