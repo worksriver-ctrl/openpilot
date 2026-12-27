@@ -132,7 +132,7 @@ def get_bool(params, key: str, default: bool = False) -> bool:
       return True
     if fallback == "0":
       return False
-    return default is True
+    return None if default is None else default is True
 
 
 def get_int(params, key: str, default: int = 0) -> int:

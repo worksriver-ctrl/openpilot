@@ -91,7 +91,13 @@ def proofs(nonce: bytes) -> list[str]:
   For each paired token: HMAC-SHA256(key = sha256(token), message = nonce). The phone knows its own token,
   computes the same value and so recognises the real Comma 4 on any address (home Wi-Fi, tethering) before
   it sends the token there. Sorted so the order says nothing about which token is which."""
-  return sorted(hmac.new(bytes.fromhex(h), nonce, hashlib.sha256).hexdigest() for h in _token_hashes())
+  out=[]
+  for h in _token_hashes():
+    try:
+      out.append(hmac.new(bytes.fromhex(h), nonce, hashlib.sha256).hexdigest())
+    except ValueError:
+      continue
+  return sorted(out)
 
 
 def token_from_headers(cookie_header: str | None, token_header: str | None) -> str | None:
@@ -121,26 +127,34 @@ def try_pair(code: str, label: str = "") -> tuple[str, str | None, int]:
     st = _read_json(PAIR_PATH, None)
     if not isinstance(st, dict) or "code_sha256" not in st:
       return "no_code", None, 0
-    if time.time() > float(st.get("expires", 0)) or int(st.get("uses", 0)) >= MAX_USES:
+    try:
+      expires = float(st.get("expires", 0)); uses = int(st.get("uses", 0)); wrong = int(st.get("wrong", 0))
+    except (TypeError, ValueError, OverflowError):
+      PAIR_PATH.unlink(missing_ok=True)
+      return "expired", None, 0
+    if expires != expires or abs(expires) == float("inf") or not isinstance(st.get("code_sha256"), str):
+      PAIR_PATH.unlink(missing_ok=True)
+      return "expired", None, 0
+    if time.time() > expires or uses >= MAX_USES:
       PAIR_PATH.unlink(missing_ok=True)
       return "expired", None, 0
     if not hmac.compare_digest(_sha(code), st["code_sha256"]):
-      st["wrong"] = int(st.get("wrong", 0)) + 1
+      st["wrong"] = wrong + 1
       remaining = MAX_WRONG - st["wrong"]
       if remaining <= 0:
         PAIR_PATH.unlink(missing_ok=True)
         return "locked", None, 0
       _write_json(PAIR_PATH, st)
       return "wrong", None, remaining
-    st["uses"] = int(st.get("uses", 0)) + 1
+    st["uses"] = uses + 1
     _write_json(PAIR_PATH, st)
     token = secrets.token_urlsafe(32)
     data = _read_json(TOKENS_PATH, {"tokens": []})
     raw = data.get("tokens", []) if isinstance(data, dict) else []
     toks = [t for t in raw if isinstance(t, dict)] if isinstance(raw, list) else []
-    toks.append({"sha256": _sha(token), "created": time.time(), "label": label[:80]})
+    toks.append({"sha256": _sha(token), "created": time.time(), "label": str(label or "")[:80]})
     _write_json(TOKENS_PATH, {"tokens": toks[-MAX_TOKENS:]})
-    return "ok", token, MAX_WRONG - int(st.get("wrong", 0))
+    return "ok", token, MAX_WRONG - wrong
 
 
 def cookie_header(token: str) -> str:

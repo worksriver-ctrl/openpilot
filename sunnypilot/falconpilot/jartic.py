@@ -47,15 +47,22 @@ def _angle_diff(a, b):
 class _PointIndex:
   def __init__(self, path):
     self.grid = {}
-    if not os.path.exists(path):
+    try:
+      with open(path, "rb") as f:
+        raw = f.read()
+    except OSError:
       return
-    with open(path, "rb") as f:
-      raw = f.read()
     for lat_e7, lon_e7 in struct.iter_unpack("<ii", raw[:len(raw) // 8 * 8]):
       lat, lon = lat_e7 / 1e7, lon_e7 / 1e7
       self.grid.setdefault((int(lat / _CELL), int(lon / _CELL)), []).append((lat, lon))
 
   def nearest_ahead(self, lat, lon, heading_deg, max_dist_m, max_angle_deg=45.0):
+    try:
+      lat, lon, heading_deg = float(lat), float(lon), float(heading_deg)
+    except (TypeError, ValueError):
+      return None
+    if not all(v == v and abs(v) != float("inf") for v in (lat, lon, heading_deg)):
+      return None
     """Closest point within max_dist_m and roughly ahead of heading."""
     best = None
     r = int(max_dist_m / 111320.0 / _CELL) + 1
@@ -79,10 +86,11 @@ class _SegmentIndex:
   def __init__(self, path, with_speed=False):
     self.grid = {}
     self.with_speed = with_speed
-    if not os.path.exists(path):
+    try:
+      with open(path, "rb") as f:
+        raw = f.read()
+    except OSError:
       return
-    with open(path, "rb") as f:
-      raw = f.read()
     segments = []
     if with_speed:
       off = 0

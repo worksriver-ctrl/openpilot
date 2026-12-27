@@ -45,20 +45,20 @@ def read_nav(path: str = NAV_PATH) -> dict | None:
       nav = json.load(fh)
   except (OSError, ValueError):
     return None
-  if not isinstance(nav, dict) or isinstance(nav.get("t"), bool) or not isinstance(nav.get("t"), (int, float)):
+  if not isinstance(nav, dict) or isinstance(nav.get("t"), bool) or not isinstance(nav.get("t"), (int, float)) or nav["t"] != nav["t"] or abs(nav["t"]) == float("inf"):
     return None
   return nav
 
 
 def visible_nav(nav: dict | None, now: float, alert_free: bool) -> dict | None:
   """What to show right now, or None. Pure, so it can be tested without a screen."""
-  if not alert_free or nav is None or nav.get("active") is not True:
+  if not alert_free or not isinstance(nav, dict) or nav.get("active") is not True:
     return None
   age = now - float(nav["t"])
   if age > STALE_S or age < -MAX_FUTURE_S:
     return None
   d = nav.get("distance_m")
-  if isinstance(d, bool) or not isinstance(d, (int, float)) or d < 0:
+  if isinstance(d, bool) or not isinstance(d, (int, float)) or d != d or abs(d) == float("inf") or d < 0:
     return None
   code = nav.get("code") if nav.get("code") in ARROW_CODES else "unknown"
   return {"distance": format_distance(int(d)), "code": code}

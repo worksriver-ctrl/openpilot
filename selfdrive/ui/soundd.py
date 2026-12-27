@@ -197,6 +197,7 @@ class Soundd(QuietMode):
       alert = (AudibleAlertSP.promptSingleLow if kind == "fail"
                else voice_alerts.get(kind, AudibleAlertSP.promptSingleHigh))
       if self.current_alert == AudibleAlert.none and self.should_play_sound(alert):
+        self._falcon_chime_revision = key
         self.current_alert = alert
         self.current_sound_frame = 0
     except Exception:

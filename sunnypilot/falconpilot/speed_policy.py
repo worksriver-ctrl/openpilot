@@ -164,7 +164,7 @@ def clamp_turn_speed_kph(value) -> int:
   """Driver-chosen turn speed, always within 5-20 km/h."""
   try:
     speed = int(float(value))
-  except (TypeError, ValueError):
+  except (TypeError, ValueError, OverflowError):
     return TURN_SPEED_DEFAULT_KPH
   return max(TURN_SPEED_MIN_KPH, min(TURN_SPEED_MAX_KPH, speed))
 

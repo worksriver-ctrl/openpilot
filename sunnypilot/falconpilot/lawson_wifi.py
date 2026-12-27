@@ -358,7 +358,10 @@ def main() -> int:
           break
         time.sleep(1)
   finally:
-    disconnect()  # never stay on Lawson when going onroad
+    try:
+      disconnect()  # never stay on Lawson when going onroad
+    except Exception:
+      pass
   return 0
 
 

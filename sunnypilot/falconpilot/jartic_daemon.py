@@ -69,9 +69,11 @@ class StopAnnouncer:
 
 def main():
   data = JarticData()
-  if not data.available:
-    print("falcon jartic: no data in /data/jartic, exiting", flush=True)
-    return
+  while not data.available:
+    # データ未配置時は再起動ループにせず、配置を待つ
+    print("falcon jartic: no data in /data/jartic, waiting", flush=True)
+    time.sleep(60.0)
+    data = JarticData()
   import cereal.messaging as messaging
   sm = messaging.SubMaster(["gpsLocationExternal", "gpsLocation"])
   print("falcon jartic: log-only daemon started", flush=True)
