@@ -170,11 +170,11 @@ def apply_settings(params, values):
         ok = get_int(params, name, default=stored + 999) == stored
     except Exception:
       ok = False
-    if not ok:
-      text = ("1" if stored else "0") if isinstance(stored, bool) else str(stored)
-      # フォールバックも書いて読み戻して初めて成功とする
-      ok = _write_fallback(params, name, text) and _read_fallback(params, name) == text
-    return ok
+    text = ("1" if stored else "0") if isinstance(stored, bool) else str(stored)
+    # Param成功時もフォールバックを最新値へ揃える。params再生成/リセット後に
+    # 古いフォールバック値や既定値へ無言で戻らないようにするため。
+    fallback_ok = _write_fallback(params, name, text) and _read_fallback(params, name) == text
+    return ok or fallback_ok
   return apply_with_io(values, read, write)
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

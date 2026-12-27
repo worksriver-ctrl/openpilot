@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import json
 import math
 import os
+import time
 from pathlib import Path
 from typing import Any
 import urllib.parse
@@ -17,6 +18,8 @@ OVERPASS_URLS = (
 )
 
 EARTH_R = 6371000.0
+POI_MAX_AGE_S = 30 * 24 * 3600  # 古いPOIで減速準備しない
+POI_SCHEMA = 1
 CELL_DEG = 0.01  # ~1.1 km spatial bucket
 
 
@@ -65,7 +68,7 @@ def _cell_key(lat: float, lon: float) -> tuple[int, int]:
   return (int(math.floor(lat / CELL_DEG)), int(math.floor(lon / CELL_DEG)))
 
 
-def fetch_osm_pois(lat: float, lon: float, radius_m: int = 20000, out_path: Path | None = None) -> dict[str, Any]:
+def fetch_osm_pois(lat: float, lon: float, radius_m: int = 20000, out_path: Path | None = None, should_save=None) -> dict[str, Any]:
   """Fetch highway=stop and highway=traffic_signals nodes around (lat, lon) via Overpass API."""
   radius_m = max(1000, min(int(radius_m), 50000))
   query = (
@@ -115,12 +118,16 @@ def fetch_osm_pois(lat: float, lon: float, radius_m: int = 20000, out_path: Path
       signals.append([round(float(elat), 6), round(float(elon), 6)])
 
   payload = {
+    "schema": POI_SCHEMA,
+    "fetched_at": int(time.time()),
     "center": {"lat": round(lat, 6), "lon": round(lon, 6)},
     "radius_m": radius_m,
     "stops": stops,
     "signals": signals,
     "rail_crossings": rail_crossings,
   }
+  if should_save is not None and not should_save():
+    raise RuntimeError("vehicle_is_onroad")  # TOCTOU: became onroad during fetch; do not save
   target = out_path or POI_PATH
   target.parent.mkdir(parents=True, exist_ok=True)
   tmp = target.with_suffix(".tmp")
@@ -146,6 +153,9 @@ class MapPoiLookahead:
     self.stop_count = 0
     self.signal_count = 0
     self.rail_crossing_count = 0
+    self._center = None
+    self._radius_m = None
+    self._fetched_at = None
     self.reload_if_changed()
 
   def reload_if_changed(self) -> None:
@@ -165,12 +175,20 @@ class MapPoiLookahead:
         grid.setdefault(_cell_key(lat, lon), []).append(("traffic_signals", float(lat), float(lon)))
       for lat, lon in rail_crossings:
         grid.setdefault(_cell_key(lat, lon), []).append(("rail_crossing", float(lat), float(lon)))
+      center = data.get("center") if isinstance(data, dict) else None
+      self._center = (float(center["lat"]), float(center["lon"])) \
+        if isinstance(center, dict) and center.get("lat") is not None and center.get("lon") is not None else None
+      radius = data.get("radius_m") if isinstance(data, dict) else None
+      self._radius_m = float(radius) if isinstance(radius, (int, float)) and not isinstance(radius, bool) else None
+      fetched = data.get("fetched_at") if isinstance(data, dict) else None
+      self._fetched_at = float(fetched) if isinstance(fetched, (int, float)) and not isinstance(fetched, bool) else None
       self._grid = grid
       self.stop_count = len(stops)
       self.signal_count = len(signals)
       self.rail_crossing_count = len(rail_crossings)
       self._stat_key = key
     except FileNotFoundError:
+      self._center = self._radius_m = self._fetched_at = None
       self._grid = {}
       self.stop_count = 0
       self.signal_count = 0
@@ -191,6 +209,19 @@ class MapPoiLookahead:
   ) -> LookaheadHit | None:
     """Return nearest stop/traffic_signals ahead along heading, or None."""
     if not self._grid or bearing_deg is None:
+      return None
+    # 鮮度・範囲判定: 取得時刻不明/30日超/未来時刻/取得範囲外では使わない
+    if self._fetched_at is None or not math.isfinite(self._fetched_at):
+      return None
+    age_s = time.time() - self._fetched_at
+    if age_s < -300 or age_s > POI_MAX_AGE_S:
+      return None
+    if self._center is None or self._radius_m is None or not math.isfinite(self._radius_m):
+      return None
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+      return None
+    center_dist, _ = _haversine_and_bearing(lat, lon, self._center[0], self._center[1])
+    if center_dist > self._radius_m:
       return None
 
     cx, cy = _cell_key(lat, lon)
@@ -224,4 +255,8 @@ class MapPoiLookahead:
       "stop_count": self.stop_count,
       "signal_count": self.signal_count,
       "rail_crossing_count": self.rail_crossing_count,
+      "fetched_at": self._fetched_at,
+      "age_days": round((time.time() - self._fetched_at) / 86400, 1) if self._fetched_at else None,
+      "center": {"lat": self._center[0], "lon": self._center[1]} if self._center else None,
+      "radius_m": self._radius_m,
     }

@@ -18,6 +18,7 @@ try:
     get_residential_limit_profile,
     get_stop_smooth_profile,
     get_traffic_light_profile,
+    validate_falconpilot_config,
   )
   from openpilot.sunnypilot.falconpilot.map_lookahead import MapPoiLookahead, fetch_osm_pois
   from openpilot.sunnypilot.falconpilot import pairing
@@ -27,6 +28,7 @@ except Exception:
     get_residential_limit_profile,
     get_stop_smooth_profile,
     get_traffic_light_profile,
+    validate_falconpilot_config,
   )
   from map_lookahead import MapPoiLookahead, fetch_osm_pois  # type: ignore
   import pairing  # type: ignore
@@ -245,24 +247,21 @@ def _read_device_state() -> tuple[dict[str, str], dict[str, Any]]:
   return info, values
 
 
-def _apply_device_params(payload: dict[str, Any]) -> list[str]:
-  params = _get_params()
-  if params is None:
-    raise RuntimeError("params_unavailable")
-
-  updated: list[str] = []
+def _validate_device_params(payload: dict[str, Any]) -> list[tuple[str, Any]]:
+  """Validate every key/value before anything is written (no partial apply)."""
+  if not isinstance(payload, dict) or not payload:
+    raise ValueError("JSON object required")
+  ops: list[tuple[str, Any]] = []
   for key, val in payload.items():
     if key in BOOL_PARAMS:
       if not isinstance(val, bool):
         raise ValueError(f"{key} must be boolean")
-      params.put_bool(key, val)
-      updated.append(key)
+      ops.append((key, val))
     elif key in INT_PARAMS:
       lo, hi = INT_PARAMS[key]
       if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
         raise ValueError(f"{key} must be integer in [{lo}, {hi}]")
-      params.put(key, val)
-      updated.append(key)
+      ops.append((key, val))
     elif key in STR_PARAMS:
       if not isinstance(val, str):
         raise ValueError(f"{key} must be string")
@@ -270,31 +269,75 @@ def _apply_device_params(payload: dict[str, Any]) -> list[str]:
       if key == "LanguageSetting":
         if sval not in ALLOWED_LANGUAGES:
           raise ValueError(f"LanguageSetting must be one of {sorted(ALLOWED_LANGUAGES)}")
-        params.put(key, sval)
-      elif sval == "":
-        params.remove(key)
-      else:
-        params.put(key, sval)
-      updated.append(key)
+      elif key == "GsmApn":
+        if sval and (len(sval) > 100 or not all(c.isalnum() or c in ".-_" for c in sval)):
+          raise ValueError("GsmApn must be <=100 chars of [A-Za-z0-9.-_]")
+      ops.append((key, sval))
     else:
       raise ValueError(f"unsupported_param: {key}")
+  return ops
+
+
+def _apply_device_params(payload: dict[str, Any]) -> list[str]:
+  ops = _validate_device_params(payload)  # all validation before any write
+  params = _get_params()
+  if params is None:
+    raise RuntimeError("params_unavailable")
+  # Snapshot old values so a mid-write failure can be rolled back.
+  old: dict[str, Any] = {}
+  for key, _ in ops:
+    try:
+      old[key] = params.get_bool(key) if key in BOOL_PARAMS else params.get(key)
+    except Exception:
+      old[key] = None
+  updated: list[str] = []
+  try:
+    for key, val in ops:
+      if _is_onroad():  # re-check immediately before each write (TOCTOU)
+        raise RuntimeError("vehicle_is_onroad")
+      if key in BOOL_PARAMS:
+        params.put_bool(key, val)
+      elif key in INT_PARAMS:
+        params.put(key, val)
+      elif val == "":
+        params.remove(key)
+      else:
+        params.put(key, val)
+      updated.append(key)
+  except Exception:
+    for key in reversed(updated):
+      try:
+        if key in BOOL_PARAMS:
+          params.put_bool(key, bool(old[key]))
+        elif old[key] is None:
+          params.remove(key)
+        else:
+          params.put(key, old[key])
+      except Exception:
+        pass
+    raise
   return updated
 
 
 def _load_config() -> dict[str, Any]:
   if CONFIG_PATH.exists():
     try:
-      return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+      data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+      return data if isinstance(data, dict) else {}
     except Exception:
       pass
   return {}
 
 
-def _save_config(data: dict[str, Any]) -> None:
+def _save_config(data: dict[str, Any]) -> dict[str, Any]:
+  data = validate_falconpilot_config(data)  # raises before any write
+  if _is_onroad():  # re-check immediately before writing (TOCTOU)
+    raise RuntimeError("vehicle_is_onroad")
   CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
   tmp_path = CONFIG_PATH.with_suffix(".tmp")
   tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
   tmp_path.replace(CONFIG_PATH)
+  return data
 
 
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
@@ -340,6 +383,19 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
     self._send_json(401, {"status": "error", "error": "pairing_required"})
     return False
 
+  def _recheck_before_write(self, path: str) -> bool:
+    """TOCTOU guard: body reading can take time (slow-body), so re-verify
+    offroad state and token validity immediately before any side effect."""
+    if _is_onroad():
+      self._send_json(409, {"status": "error", "error": "vehicle_is_onroad"})
+      return False
+    if ("POST", path) not in self._NO_AUTH_PATHS:
+      token = pairing.token_from_headers(self.headers.get("Cookie"), self.headers.get("X-Falcon-Token"))
+      if not pairing.is_valid_token(token):
+        self._send_json(401, {"status": "error", "error": "pairing_required"})
+        return False
+    return True
+
   def _gate(self) -> bool:
     """Common checks for every request. Returns False (after replying) when the request must be refused."""
     if not _is_allowed_client(self.client_address[0]):
@@ -378,10 +434,17 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
     ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
     if ctype != "application/json":
       raise ValueError("content_type_must_be_application_json")
-    length = int(self.headers.get("Content-Length", "0"))
-    if length <= 0:
+    try:
+      length = int(self.headers.get("Content-Length", "0"))
+    except ValueError:
+      raise ValueError("bad_content_length")
+    if length < 0 or length > 1024 * 1024:
+      raise ValueError("body_too_large")
+    if length == 0:
       return {}
-    raw = self.rfile.read(min(length, 1024 * 1024))
+    raw = self.rfile.read(length)
+    if len(raw) != length:
+      raise ValueError("incomplete_body")
     return json.loads(raw.decode("utf-8"))
 
   def do_OPTIONS(self) -> None:
@@ -466,6 +529,10 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
     self._send_json(404, {"status": "error", "error": "not_found"})
 
   def do_POST(self) -> None:
+    try:
+      self.connection.settimeout(15)
+    except Exception:
+      pass
     if not self._gate():
       return
     path = self.path.split("?", 1)[0]
@@ -498,6 +565,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
         payload = self._read_json_body()
         code = payload.get("code") if isinstance(payload, dict) else None
         label = (self.headers.get("User-Agent") or "")[:80]
+        if not self._recheck_before_write(path):
+          return
         result, token, remaining = pairing.try_pair(code, label)
         if result == "ok" and token:
           self._send_json(200, {"status": "ok", "paired": True},
@@ -513,7 +582,10 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
         payload = self._read_json_body()
         if not isinstance(payload, dict):
           raise ValueError("JSON object required")
-        _save_config(payload)
+        payload = validate_falconpilot_config(payload)
+        if not self._recheck_before_write(path):
+          return
+        payload = _save_config(payload)
         self._send_json(200, {
           "status": "ok",
           "saved_to": str(CONFIG_PATH),
@@ -532,6 +604,9 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
         payload = self._read_json_body()
         if not isinstance(payload, dict):
           raise ValueError("JSON object required")
+        _validate_device_params(payload)
+        if not self._recheck_before_write(path):
+          return
         updated = _apply_device_params(payload)
         info, values = _read_device_state()
         self._send_json(200, {
@@ -541,7 +616,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
           "params": values,
         })
       except RuntimeError as e:
-        self._send_json(503, {"status": "error", "error": str(e)})
+        code = 409 if str(e) == "vehicle_is_onroad" else 503
+        self._send_json(code, {"status": "error", "error": str(e)})
       except Exception as e:
         self._send_json(400, {"status": "error", "error": str(e)})
       return
@@ -557,6 +633,11 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
 
         # reset_calibration and fetch_ssh_keys removed: done on the Comma 4 screen only.
 
+        if action not in ("reboot", "power_off"):
+          self._send_json(400, {"status": "error", "error": f"unknown_action: {action}"})
+          return
+        if not self._recheck_before_write(path):
+          return
         if action == "reboot":
           params.put_bool("DoReboot", True)
           self._send_json(200, {"status": "ok", "action": "reboot_scheduled"})
@@ -600,7 +681,10 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
           self._send_json(400, {"status": "error", "error": "gps_position_unavailable"})
           return
 
-        res = fetch_osm_pois(float(lat), float(lon), radius_m=radius_m)
+        if not self._recheck_before_write(path):
+          return
+        res = fetch_osm_pois(float(lat), float(lon), radius_m=radius_m,
+                             should_save=lambda: not _is_onroad())
         _poi_lookahead.reload_if_changed()
         self._send_json(200, {"status": "ok", **res})
       except Exception as e:
@@ -608,6 +692,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
       return
 
     if path == "/api/sync":
+      if not self._recheck_before_write(path):
+        return
       try:
         # Trigger sunnypilot's built-in updater check safely (offroad only)
         subprocess.run(["pkill", "-SIGUSR1", "-f", "openpilot.system.updated.updated"], check=False)
@@ -620,6 +706,8 @@ class FalconPilotHandler(BaseHTTPRequestHandler):
       params = _get_params()
       if params is None:
         self._send_json(503, {"status": "error", "error": "params_unavailable"})
+        return
+      if not self._recheck_before_write(path):
         return
       try:
         params.put_bool("DoReboot", True)

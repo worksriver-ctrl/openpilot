@@ -129,6 +129,9 @@ INTENT_MEMORY_S = 60.0
 # the last fix (the resolver already age-checks its own map source,
 # but the fallback here bypassed that check).
 LIMIT_DOWN_CONFIRM_S = 2.0
+# 候補確認は連続観測が前提。サンプル間隔がこれを超えたら数え直す
+# (単発受信＋長時間後の再受信で確認済みにしない)。
+CANDIDATE_MAX_GAP_S = 0.5
 LIMIT_DOWN_DECEL_MS2 = 1.0
 LIMIT_RELEASE_ACCEL_MS2 = 0.5
 # Largest dt credited to the ramp in one update (stall protection).
@@ -268,6 +271,7 @@ class ResidentialCap:
     self._cap_ms = None
     self._candidate_ms = None
     self._candidate_since = None
+    self._candidate_last_at = None
     self._last_candidate_at = None
     self._prev_now = None
 
@@ -294,9 +298,13 @@ class ResidentialCap:
       if candidate is None:
         self._candidate_ms = None
         self._candidate_since = None
+        self._candidate_last_at = None
         return None
-      if self._candidate_since is None:
+      if self._candidate_since is None or self._candidate_last_at is None \
+          or now - self._candidate_last_at > CANDIDATE_MAX_GAP_S \
+          or (self._candidate_ms is not None and abs(candidate - self._candidate_ms) > FOLLOW_TOLERANCE_MS):
         self._candidate_since = now
+      self._candidate_last_at = now
       self._candidate_ms = candidate
       if now - self._candidate_since < RESIDENTIAL_CONFIRM_S:
         return None
@@ -395,6 +403,7 @@ class SpeedLimitLink:
     # Downward-cap confirm/ramp/release state (see LIMIT_DOWN_*).
     self._down_candidate_ms = None
     self._down_candidate_since = None
+    self._down_candidate_last_at = None
     self._down_cap_ms = None
     self._down_target_ms = None
     self._down_cap_source = None
@@ -536,14 +545,18 @@ class SpeedLimitLink:
         # Confirmed cap still applies; track a rising limit gently.
         self._down_candidate_ms = None
         self._down_candidate_since = None
+        self._down_candidate_last_at = None
         self._down_releasing = False
         self._down_target_ms = fresh_limit
         self._down_cap_source = fresh_source
       else:
         if self._down_candidate_ms is None \
-            or abs(fresh_limit - self._down_candidate_ms) > FOLLOW_TOLERANCE_MS:
+            or abs(fresh_limit - self._down_candidate_ms) > FOLLOW_TOLERANCE_MS \
+            or self._down_candidate_last_at is None \
+            or now - self._down_candidate_last_at > CANDIDATE_MAX_GAP_S:
           self._down_candidate_ms = fresh_limit
           self._down_candidate_since = now
+        self._down_candidate_last_at = now
         if now - self._down_candidate_since >= LIMIT_DOWN_CONFIRM_S:
           if self._down_cap_ms is None:
             self._down_cap_ms = max(fresh_limit, min(max(v_ego, 0.0), v_cruise))
@@ -552,6 +565,7 @@ class SpeedLimitLink:
           self._down_releasing = False
           self._down_candidate_ms = None
           self._down_candidate_since = None
+          self._down_candidate_last_at = None
         else:
           pending_down = True
     elif fresh_limit is not None:
@@ -559,11 +573,13 @@ class SpeedLimitLink:
       # confirmed cap by ramping up (following ramp does the same).
       self._down_candidate_ms = None
       self._down_candidate_since = None
+      self._down_candidate_last_at = None
       if self._down_cap_ms is not None:
         self._down_releasing = True
     else:
       self._down_candidate_ms = None
       self._down_candidate_since = None
+      self._down_candidate_last_at = None
       if self._down_cap_ms is not None and not self._down_releasing:
         # Limit gone: bridge brief flicker with gpsOK, but a
         # map-sourced cap releases at once on gpsOK loss so a frozen

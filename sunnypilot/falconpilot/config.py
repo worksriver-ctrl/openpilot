@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -163,6 +164,83 @@ _STOP_SMOOTH_PROFILES: dict[str, StopSmoothProfile] = {
   ),
 }
 
+
+# --- Strict config schema (type-collapse must never reach control profiles) ---
+_CONFIG_SCHEMA: dict[str, dict[str, Any]] = {
+  "curve": {
+    "mode": ("enum", tuple(CURVE_PROFILES)),
+    "alert_enabled": ("bool", None),
+    "alert_lead_sec": ("number", (0.0, 10.0)),
+    "alert_volume": ("int", (0, 100)),
+  },
+  "stop_line": {
+    "enabled": ("bool", None),
+    "margin_m": ("number", (0.0, 2.5)),
+    "jerk_smooth": ("enum", tuple(_STOP_SMOOTH_PROFILES)),
+  },
+  "traffic_light": {
+    "enabled": ("bool", None),
+    "caution": ("enum", tuple(_TL_BASE_PROFILES)),
+    "green_smooth_launch": ("bool", None),
+  },
+  "residential_zone": {
+    "enabled": ("bool", None),
+    "cap_kph": ("number", (20.0, 40.0)),
+    "zero_plus_offset_in_zone30": ("bool", None),
+  },
+}
+
+
+def _is_finite_number(v: Any) -> bool:
+  return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+def validate_falconpilot_config(data: Any) -> dict[str, Any]:
+  """Validate a config payload strictly; raise ValueError on any type collapse.
+
+  Unknown sections/keys, string booleans ("false"), NaN/Inf, bool-as-number
+  and out-of-range numbers are all rejected so nothing ambiguous is saved.
+  Returns a normalized deep copy containing only known keys.
+  """
+  if not isinstance(data, dict) or not data:
+    raise ValueError("config must be a non-empty JSON object")
+  out: dict[str, Any] = {}
+  for key, val in data.items():
+    if key == "branch":
+      if not isinstance(val, str) or len(val) > 100 or any(ord(c) < 0x20 for c in val):
+        raise ValueError("branch must be a short string")
+      out[key] = val
+      continue
+    spec = _CONFIG_SCHEMA.get(key)
+    if spec is None:
+      raise ValueError(f"unknown config section: {key}")
+    if not isinstance(val, dict) or not val:
+      raise ValueError(f"{key} must be a non-empty JSON object")
+    section: dict[str, Any] = {}
+    for k, v in val.items():
+      if k not in spec:
+        raise ValueError(f"unknown config key: {key}.{k}")
+      kind, arg = spec[k]
+      if kind == "bool":
+        if not isinstance(v, bool):
+          raise ValueError(f"{key}.{k} must be boolean")
+        section[k] = v
+      elif kind == "enum":
+        if not isinstance(v, str) or v not in arg:
+          raise ValueError(f"{key}.{k} must be one of {sorted(arg)}")
+        section[k] = v
+      elif kind == "int":
+        if isinstance(v, bool) or not isinstance(v, int) or not (arg[0] <= v <= arg[1]):
+          raise ValueError(f"{key}.{k} must be integer in [{arg[0]}, {arg[1]}]")
+        section[k] = v
+      else:  # number
+        if not _is_finite_number(v) or not (arg[0] <= float(v) <= arg[1]):
+          raise ValueError(f"{key}.{k} must be a finite number in [{arg[0]}, {arg[1]}]")
+        section[k] = float(v)
+    out[key] = section
+  return out
+
+
 _cache_key: tuple[str, int, int] | None = None
 _cache_data: dict[str, Any] = {}
 
@@ -210,7 +288,7 @@ def get_traffic_light_profile(path: Path | None = None) -> TrafficLightProfile:
   caution = tl.get("caution") if isinstance(tl, dict) else None
   if not isinstance(caution, str) or caution not in _TL_BASE_PROFILES:
     caution = DEFAULT_TL_CAUTION
-  green_smooth = bool(tl.get("green_smooth_launch", True)) if isinstance(tl, dict) else True
+  green_smooth = (tl.get("green_smooth_launch", True) is True) if isinstance(tl, dict) else True
 
   if not enabled:
     scale, prob_mult, urg_th = _TL_BASE_PROFILES["standard"]
@@ -244,10 +322,8 @@ def get_stop_smooth_profile(path: Path | None = None) -> StopSmoothProfile:
   if not isinstance(mode, str) or mode not in _STOP_SMOOTH_PROFILES:
     mode = DEFAULT_JERK_SMOOTH
   base = _STOP_SMOOTH_PROFILES[mode]
-  try:
-    margin_m = float(sl.get("margin_m", 1.2)) if isinstance(sl, dict) else 1.2
-  except Exception:
-    margin_m = 1.2
+  raw_margin = sl.get("margin_m", 1.2) if isinstance(sl, dict) else 1.2
+  margin_m = float(raw_margin) if _is_finite_number(raw_margin) else 1.2
   margin_m = max(0.0, min(2.5, margin_m))
   return StopSmoothProfile(
     jerk_smooth=base.jerk_smooth,
@@ -269,6 +345,8 @@ def apply_stop_margin_to_lead(x_lead: float, v_lead: float, path: Path | None = 
   prof = get_stop_smooth_profile(path)
   if prof.margin_m <= 0.0:
     return x_lead
+  if not (_is_finite_number(x_lead) and _is_finite_number(v_lead)):
+    return x_lead
   if v_lead >= 10.0:
     return x_lead
   fade = 1.0 if v_lead <= 3.0 else (10.0 - v_lead) / 7.0
@@ -288,6 +366,8 @@ def apply_low_speed_smoothing(
   SAFETY: Never softens emergency braking (FCW, force_slow_decel, or hard decel <= emergency_bypass_accel).
   """
   if fcw or force_slow_decel:
+    return output_a_target
+  if not (_is_finite_number(output_a_target) and _is_finite_number(prev_output_a_target) and _is_finite_number(v_ego)):
     return output_a_target
 
   stop_p = get_stop_smooth_profile(path)
@@ -313,11 +393,9 @@ def get_residential_limit_profile(path: Path | None = None) -> ResidentialLimitP
   cfg = load_falconpilot_config(path)
   res = cfg.get("residential_zone") if isinstance(cfg, dict) else None
   enabled = res.get("enabled", True) is True if isinstance(res, dict) else True
-  zero_plus = bool(res.get("zero_plus_offset_in_zone30", True)) if isinstance(res, dict) else True
-  try:
-    cap_kph = float(res.get("cap_kph", 30.0)) if isinstance(res, dict) else 30.0
-  except Exception:
-    cap_kph = 30.0
+  zero_plus = (res.get("zero_plus_offset_in_zone30", True) is True) if isinstance(res, dict) else True
+  raw_cap = res.get("cap_kph", 30.0) if isinstance(res, dict) else 30.0
+  cap_kph = float(raw_cap) if _is_finite_number(raw_cap) else 30.0
   cap_kph = max(20.0, min(40.0, cap_kph))
   return ResidentialLimitProfile(
     enabled=enabled,
