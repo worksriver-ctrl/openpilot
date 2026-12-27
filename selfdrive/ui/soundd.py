@@ -233,7 +233,7 @@ class Soundd(QuietMode):
   def check_falcon_lane_change_voice(self, sm):
     # FalconPilot: 車線変更開始でボイス案内。警告優先、失敗しても止めない。
     try:
-      state = sm['lateralPlan'].laneChangeState.raw
+      state = sm['drivingModelData'].meta.laneChangeState.raw
       prev = getattr(self, "_falcon_lane_change_state", 0)
       self._falcon_lane_change_state = state
       if state == 2 and prev != 2 and self.current_alert == AudibleAlert.none:
@@ -259,7 +259,7 @@ class Soundd(QuietMode):
     # sounddevice must be imported after forking processes
     import sounddevice as sd
 
-    sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'soundPressure', 'radarState', 'carState', 'lateralPlan'])
+    sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'soundPressure', 'radarState', 'carState', 'drivingModelData'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)

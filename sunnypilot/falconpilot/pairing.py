@@ -65,8 +65,12 @@ def _token_hashes() -> frozenset:
   if key != _cache["key"]:
     data = _read_json(TOKENS_PATH, {"tokens": []})
     now = time.time()
-    hashes = frozenset(t["sha256"] for t in data.get("tokens", [])
-                       if isinstance(t, dict) and isinstance(t.get("sha256"), str) and now - t.get("created", 0) < TOKEN_MAX_AGE_S)
+    toks = data.get("tokens", []) if isinstance(data, dict) else []
+    if not isinstance(toks, list):
+      toks = []
+    hashes = frozenset(t["sha256"] for t in toks
+                       if isinstance(t, dict) and isinstance(t.get("sha256"), str)
+                       and isinstance(t.get("created", 0), (int, float)) and now - t.get("created", 0) < TOKEN_MAX_AGE_S)
     _cache.update(key=key, hashes=hashes)
   return _cache["hashes"]
 
@@ -132,7 +136,8 @@ def try_pair(code: str, label: str = "") -> tuple[str, str | None, int]:
     _write_json(PAIR_PATH, st)
     token = secrets.token_urlsafe(32)
     data = _read_json(TOKENS_PATH, {"tokens": []})
-    toks = [t for t in data.get("tokens", []) if isinstance(t, dict)]
+    raw = data.get("tokens", []) if isinstance(data, dict) else []
+    toks = [t for t in raw if isinstance(t, dict)] if isinstance(raw, list) else []
     toks.append({"sha256": _sha(token), "created": time.time(), "label": label[:80]})
     _write_json(TOKENS_PATH, {"tokens": toks[-MAX_TOKENS:]})
     return "ok", token, MAX_WRONG - int(st.get("wrong", 0))

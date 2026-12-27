@@ -66,6 +66,7 @@ class LongitudinalPlannerSP:
     self._traffic_light_log_enabled = False
     self._falcon_voice_turn_active = False
     self._falcon_voice_speed_up_active = False
+    self._falcon_voice_last = {}
 
   def _refresh_falcon_caps(self) -> None:
     now = time.monotonic()
@@ -165,11 +166,13 @@ class LongitudinalPlannerSP:
       # FalconPilot voice: speed limit rose and link is raising target
       speed_up_active = self.output_v_target > v_cruise + 0.3
       if speed_up_active and not self._falcon_voice_speed_up_active:
-        try:
-          from openpilot.sunnypilot.falconpilot.voice_announce import announce
-          announce(self._falcon_params, "speed_up")
-        except Exception:
-          pass
+        if time.monotonic() - self._falcon_voice_last.get("speed_up", -1e9) > 30.0:
+          self._falcon_voice_last["speed_up"] = time.monotonic()
+          try:
+            from openpilot.sunnypilot.falconpilot.voice_announce import announce
+            announce(self._falcon_params, "speed_up")
+          except Exception:
+            pass
       self._falcon_voice_speed_up_active = speed_up_active
       # FalconPilot item 7: while signalling a turn, slow to the
       # driver-chosen speed (<=20 km/h). Steering stays with the driver.
@@ -186,11 +189,13 @@ class LongitudinalPlannerSP:
       # FalconPilot voice: turn slowdown engaged
       turn_active = turn_cap is not None and CS.vEgo > turn_cap + 0.3
       if turn_active and not self._falcon_voice_turn_active:
-        try:
-          from openpilot.sunnypilot.falconpilot.voice_announce import announce
-          announce(self._falcon_params, "turn")
-        except Exception:
-          pass
+        if time.monotonic() - self._falcon_voice_last.get("turn", -1e9) > 30.0:
+          self._falcon_voice_last["turn"] = time.monotonic()
+          try:
+            from openpilot.sunnypilot.falconpilot.voice_announce import announce
+            announce(self._falcon_params, "turn")
+          except Exception:
+            pass
       self._falcon_voice_turn_active = turn_active
       # FalconPilot item 9: hill rollback prevention, downward only.
       # Brake-hold actuation is not wired (needs device verification).

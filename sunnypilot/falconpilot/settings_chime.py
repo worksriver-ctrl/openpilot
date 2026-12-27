@@ -15,7 +15,7 @@ FRESH_S = 10.0
 
 
 def format_request(revision, now=None, kind="ok"):
-  kind = kind if kind in ("fail", "stop") or str(kind).startswith("voice_") else "ok"
+  kind = kind if kind in ("fail", "stop", "voice_stop", "voice_turn", "voice_speed_up", "voice_lane_change", "voice_lead") else "ok"
   return f"{int(revision)} {int(time.time() if now is None else now)} {kind}"
 
 
@@ -24,7 +24,7 @@ def parse_request(content):
     parts = str(content).strip().split()
     if len(parts) == 2:  # 旧形式は成功音
       return int(parts[0]), int(parts[1])
-    if len(parts) == 3 and parts[2] in ("ok", "fail", "stop") or parts[2].startswith("voice_"):
+    if len(parts) == 3 and parts[2] in ("ok", "fail", "stop", "voice_stop", "voice_turn", "voice_speed_up", "voice_lane_change", "voice_lead"):
       return int(parts[0]), int(parts[1])
     return None
   except Exception:

@@ -21,7 +21,10 @@ _revision = [int(time.time())]
 
 def voice_enabled(params, kind):
   try:
-    from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool
+    try:
+      from openpilot.sunnypilot.falconpilot.falconpilot_pairing.state import get_bool
+    except ImportError:
+      from sunnypilot.falconpilot.falconpilot_pairing.state import get_bool
     return get_bool(params, VOICE_PARAMS[kind], default=True)
   except Exception:
     return True

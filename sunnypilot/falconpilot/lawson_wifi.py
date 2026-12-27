@@ -199,6 +199,10 @@ def portal_decision(final_url: str, forms: list[PortalForm], allowlist: set[str]
     log(f"portal host {host!r} not allowlisted; submitting nothing")
     return None
   for form in forms:
+    action_host = (urllib.parse.urlparse(urllib.parse.urljoin(final_url, form.action)).hostname or "").lower()
+    if action_host not in allowlist:
+      log(f"portal form action host {action_host!r} not allowlisted; submitting nothing")
+      return None
     if form.has_email_field:
       log("portal asks for email (first registration); aborting, manual registration required")
       return None
@@ -261,8 +265,9 @@ def passes_today(state: dict, today: str) -> int:
   if not isinstance(state, dict) or state.get("date") != today:
     return 0
   try:
-    return max(0, int(state.get("passes") or 0))
-  except (TypeError, ValueError):
+    v = float(state.get("passes") or 0)
+    return max(0, int(v)) if v == v and abs(v) != float("inf") else 0
+  except (TypeError, ValueError, OverflowError):
     return 0
 
 

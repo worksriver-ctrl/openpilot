@@ -146,6 +146,9 @@ class TrafficLightStop:
       if not self._confirmed_red:
         self.state = "idle"
         return {"state": "idle", "v_cap_ms": None}
+    elif not self._confirmed_red:
+      # 無検知フレームでは赤の連続確認を数え直す（蓄積させない）
+      self._red_frames = 0
 
     if not self._confirmed_red:
       self.state = "confirming" if self._red_frames else "idle"
