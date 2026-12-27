@@ -39,6 +39,7 @@ ALLOWED = {
   "tailscale": ("bool", None, None, None),
   "greenLightNotice": ("bool", None, None, None),
   "leadChime": ("bool", None, None, "FalconLeadChimeEnabled"),
+  "lawsonWifi": ("bool", None, None, "FalconLawsonWifiEnabled"),
 }
 INVERTED = {"noVideoUpload"}
 
