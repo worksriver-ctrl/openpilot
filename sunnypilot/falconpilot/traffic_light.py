@@ -159,15 +159,10 @@ class TrafficLightStop:
     # Confirmed red: brake only toward a trustworthy stop line.
     # Never substitute the distance to the light.
     if not line_ok:
-      near = self._stop.state in ("approaching", "holding")
-      if near:
-        # Light/line may have left the FOV at the line: keep holding
-        # via the stop controller's last state.
-        out = self._stop.update(must_stop=True, distance_m=STOP_OFFSET_M,
-                                confidence=1.0, detection_age_s=0.0,
-                                v_ego_ms=v_ego, now=now)
-        self.state = out["state"]
-        return out
+      if self._stop.state == "holding":
+        # 保持中のみ継続。停止線位置を捏造しない。
+        self.state = "holding"
+        return {"state": "holding", "v_cap_ms": 0.0}
       # Confirmed red but no stop line known and not yet approaching:
       # do not guess a stop point.
       if self._last_red_at is not None and now - self._last_red_at > 10.0:
