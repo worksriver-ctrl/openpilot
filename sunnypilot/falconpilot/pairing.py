@@ -68,11 +68,13 @@ def _token_hashes() -> frozenset:
     toks = data.get("tokens", []) if isinstance(data, dict) else []
     if not isinstance(toks, list):
       toks = []
-    hashes = frozenset(t["sha256"] for t in toks
-                       if isinstance(t, dict) and isinstance(t.get("sha256"), str)
-                       and isinstance(t.get("created", 0), (int, float)) and now - t.get("created", 0) < TOKEN_MAX_AGE_S)
-    _cache.update(key=key, hashes=hashes)
-  return _cache["hashes"]
+    entries = frozenset((t["sha256"], float(t["created"])) for t in toks
+                        if isinstance(t, dict) and isinstance(t.get("sha256"), str)
+                        and isinstance(t.get("created"), (int, float)) and not isinstance(t.get("created"), bool)
+                        and t["created"] == t["created"] and abs(t["created"]) != float("inf") and t["created"] <= now + 300)
+    _cache.update(key=key, hashes=entries)
+  now = time.time()
+  return frozenset(h for h, created in _cache["hashes"] if now - created < TOKEN_MAX_AGE_S)
 
 
 def is_valid_token(token: str | None) -> bool:

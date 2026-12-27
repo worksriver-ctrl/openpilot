@@ -123,8 +123,15 @@ def main() -> int:
       break
     time.sleep(0.2)
 
+  next_up_retry = time.monotonic() + 10.0
   try:
     while not stopping and child.poll() is None:
+      if up is None and os.path.exists(SOCKET_FILE) and time.monotonic() >= next_up_retry:
+        try:
+          up = subprocess.Popen(tailscale_up_cmd(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        except OSError as e:
+          print(f"tailscale_daemon: up retry failed: {e}", flush=True)
+        next_up_retry = time.monotonic() + 60.0
       if not enabled():
         print("tailscale_daemon: disabled by app toggle, stopping", flush=True)
         break

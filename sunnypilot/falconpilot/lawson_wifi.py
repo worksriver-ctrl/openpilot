@@ -244,7 +244,8 @@ def submit_form(base_url: str, form: PortalForm) -> bool:
   else:
     req = urllib.request.Request(action + "?" + data.decode(), headers={"User-Agent": USER_AGENT})
   try:
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    opener = urllib.request.build_opener(_NoRedirect)
+    with opener.open(req, timeout=15) as resp:
       return resp.status < 400
   except OSError as e:
     log(f"portal submit failed: {e}")
@@ -291,12 +292,17 @@ def try_portal_pass() -> bool:
   if passes_today(load_state(), today) >= MAX_PASSES_PER_DAY:
     log("daily Lawson session budget (5) already used; not passing portal again")
     return False
+  allowlist = load_allowlist()
+  host = (urllib.parse.urlparse(url).hostname or "").lower()
+  if urllib.parse.urlparse(url).scheme not in ("http", "https") or host not in allowlist:
+    log(f"portal host {host!r} not allowlisted; fetching nothing")
+    return False
   try:
     final_url, html = fetch(url)
   except OSError as e:
     log(f"portal fetch failed: {e}")
     return False
-  form = portal_decision(final_url, parse_forms(html), load_allowlist())
+  form = portal_decision(final_url, parse_forms(html), allowlist)
   if form is None:
     return False
   if not submit_form(final_url, form):

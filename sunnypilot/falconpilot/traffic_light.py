@@ -98,6 +98,7 @@ class TrafficLightStop:
     self._stop.reset()
     self._red_frames = 0
     self._confirmed_red = False
+    self._last_red_at = None
     self.state = "idle"
 
   def update(self, *, color=None, color_confidence=None,
@@ -125,6 +126,7 @@ class TrafficLightStop:
       return {"state": "released", "v_cap_ms": None}
 
     if color_ok and color == "red":
+      self._last_red_at = now
       self._red_frames += 1
       if self._red_frames >= RED_CONFIRM_FRAMES:
         self._confirmed_red = True
@@ -168,6 +170,9 @@ class TrafficLightStop:
         return out
       # Confirmed red but no stop line known and not yet approaching:
       # do not guess a stop point.
+      if self._last_red_at is not None and now - self._last_red_at > 10.0:
+        self.reset()
+        return {"state": "released", "v_cap_ms": None}
       self.state = "waiting_line"
       return {"state": self.state, "v_cap_ms": None}
 
