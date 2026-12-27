@@ -5,6 +5,7 @@ import os
 import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import unicodedata
@@ -151,9 +152,19 @@ def sanitize_nav(payload: Any) -> dict[str, Any]:
 
 
 def write_nav(nav: dict[str, Any]) -> None:
-  tmp = NAV_PATH.with_name(NAV_PATH.name + ".tmp")
-  tmp.write_text(json.dumps(nav, ensure_ascii=False), encoding="utf-8")
-  os.replace(tmp, NAV_PATH)
+  # Unique tmp per writer: concurrent threads must not share one file.
+  NAV_PATH.parent.mkdir(parents=True, exist_ok=True)
+  fd, tmp = tempfile.mkstemp(dir=str(NAV_PATH.parent), prefix=".nav-", suffix=".tmp")
+  try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+      fh.write(json.dumps(nav, ensure_ascii=False))
+    os.replace(tmp, NAV_PATH)
+  except BaseException:
+    try:
+      os.unlink(tmp)
+    except OSError:
+      pass
+    raise
 
 
 def _get_params():
@@ -350,9 +361,17 @@ def _save_config(data: dict[str, Any]) -> dict[str, Any]:
   if _is_onroad():  # re-check immediately before writing (TOCTOU)
     raise RuntimeError("vehicle_is_onroad")
   CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-  tmp_path = CONFIG_PATH.with_suffix(".tmp")
-  tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-  tmp_path.replace(CONFIG_PATH)
+  fd, tmp = tempfile.mkstemp(dir=str(CONFIG_PATH.parent), prefix=".config-", suffix=".tmp")
+  try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+      fh.write(json.dumps(data, ensure_ascii=False, indent=2))
+    os.replace(tmp, CONFIG_PATH)
+  except BaseException:
+    try:
+      os.unlink(tmp)
+    except OSError:
+      pass
+    raise
   return data
 
 

@@ -16,6 +16,9 @@
 """
 from __future__ import annotations
 
+import threading
+import time
+
 # 本体配置時の import（机上では未解決でもモジュール自体は読める形にする）
 try:  # pragma: no cover - 本体環境でのみ解決
     from openpilot.sunnypilot.falconpilot.falconpilot_pairing.pyray_dialog import (
@@ -65,6 +68,15 @@ class FalconPilotPairingDialog(Widget):
         self._enabled = True
         self._close_was_down = False
         self._last_issue_at = 0.0
+        # Non-blocking issue: controller.open() does a network
+        # registration; calling it from show_event/_render froze the
+        # whole UI (including the close button) until it returned.
+        # It now runs on one worker thread; the UI only polls state.
+        self._lock = threading.Lock()
+        self._generation = 0          # bumped on show/hide; stale results dropped
+        self._pending_generation = None
+        self._worker = None
+        self._issuing = False
 
     # Widget契約（本体では基底と同等動作。机上フォールバックでも使える）
     def set_enabled(self, enabled):
@@ -73,6 +85,57 @@ class FalconPilotPairingDialog(Widget):
     @property
     def enabled(self):  # type: ignore[override]
         return self._enabled() if callable(self._enabled) else self._enabled
+
+    _ISSUING_MODEL = {
+        "state": "issuing", "title": "FalconPilot ペアリング",
+        "qrPayload": None, "humanCode": None,
+        "remainingSeconds": 0,
+        "message": "ペアリングコードを発行しています…",
+    }
+
+    def _request_issue(self):
+        """Queue an issue on the worker; returns immediately."""
+        with self._lock:
+            self._generation += 1
+            generation = self._generation
+            self._pending_generation = generation
+            self._issuing = True
+            self._last_issue_at = time.monotonic()
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(
+                    target=self._issue_worker, daemon=True,
+                    name="falconpilot-pairing-issue")
+                self._worker.start()
+        return generation
+
+    def _issue_worker(self):
+        # Serialised: at most one controller.open() at a time, and only
+        # the latest requested generation is honoured.  A result that
+        # arrives after hide/re-show is discarded and closed, never shown.
+        while True:
+            with self._lock:
+                generation = self._pending_generation
+                self._pending_generation = None
+                if generation is None:
+                    self._issuing = False
+                    return
+            try:
+                model = self._controller.open()
+            except Exception:
+                model = None
+            with self._lock:
+                current = generation == self._generation
+                more_pending = self._pending_generation is not None
+                if current and not more_pending:
+                    self._issuing = False
+                    if model is not None:
+                        self._model = model
+            if not current or more_pending:
+                # Superseded while registering: kill that code.
+                try:
+                    self._controller.close()
+                except Exception:
+                    pass
 
     def show_event(self):
         if Widget is not object:
@@ -86,13 +149,18 @@ class FalconPilotPairingDialog(Widget):
                 "message": "ペアリングを開始できません",
             }
             return self._model
-        import time
-        self._last_issue_at = time.monotonic()
-        self._model = self._controller.open()
+        self._model = dict(self._ISSUING_MODEL)
+        self._request_issue()
         return self._model
 
     def hide_event(self):
-        if self._controller is not None:
+        # Never blocks: invalidate any in-flight issue; the worker
+        # discards/closes it when the registration returns.
+        with self._lock:
+            self._generation += 1
+            self._pending_generation = None
+            issuing = self._issuing
+        if self._controller is not None and not issuing:
             self._controller.close()
         self._model = None
         if Widget is not object:
@@ -100,13 +168,17 @@ class FalconPilotPairingDialog(Widget):
 
     def _current_model(self):
         if self._controller is not None:
+            with self._lock:
+                issuing = self._issuing
+            if issuing:
+                return dict(self._ISSUING_MODEL), None
             model = self._controller.view_model()
             if model.get("state") in ("offline", "error"):
-                import time
                 now = time.monotonic()
                 if now - self._last_issue_at >= self._RETRY_SECONDS:
-                    self._last_issue_at = now
-                    model = self._controller.open()
+                    # Retry off the render path too (was blocking _render).
+                    self._request_issue()
+                    return dict(self._ISSUING_MODEL), None
             return model, self._controller.qr_matrix()
         model = self._model or {
             "qrPayload": None,

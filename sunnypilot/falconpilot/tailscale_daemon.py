@@ -23,6 +23,7 @@ import os
 import select
 import signal
 import subprocess
+import tempfile
 import sys
 import time
 
@@ -62,11 +63,19 @@ def _write_login_url(text: str) -> None:
 def _write_login_url_inner(text: str) -> None:
   for token in text.split():
     if token.startswith("https://login.tailscale.com/"):
-      tmp = LOGIN_URL_FILE + ".tmp"
-      with open(tmp, "w") as f:
-        f.write(token + "\n")
-      os.chmod(tmp, 0o600)
-      os.replace(tmp, LOGIN_URL_FILE)
+      fd, tmp = tempfile.mkstemp(dir=os.path.dirname(LOGIN_URL_FILE) or ".",
+                                 prefix=".login-url-", suffix=".tmp")
+      try:
+        with os.fdopen(fd, "w") as f:
+          f.write(token + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, LOGIN_URL_FILE)
+      except BaseException:
+        try:
+          os.unlink(tmp)
+        except OSError:
+          pass
+        raise
       return
 
 

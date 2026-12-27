@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import json
 import math
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -130,9 +131,17 @@ def fetch_osm_pois(lat: float, lon: float, radius_m: int = 20000, out_path: Path
     raise RuntimeError("vehicle_is_onroad")  # TOCTOU: became onroad during fetch; do not save
   target = out_path or POI_PATH
   target.parent.mkdir(parents=True, exist_ok=True)
-  tmp = target.with_suffix(".tmp")
-  tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-  tmp.replace(target)
+  fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".poi-", suffix=".tmp")
+  try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+      fh.write(json.dumps(payload, separators=(",", ":")))
+    os.replace(tmp, target)
+  except BaseException:
+    try:
+      os.unlink(tmp)
+    except OSError:
+      pass
+    raise
   return {
     "saved_to": str(target),
     "center": payload["center"],

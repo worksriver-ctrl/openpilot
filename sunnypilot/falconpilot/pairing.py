@@ -18,6 +18,7 @@ import json
 import os
 import secrets
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -50,11 +51,18 @@ def _read_json(path: Path, default):
 
 def _write_json(path: Path, data) -> None:
   path.parent.mkdir(parents=True, exist_ok=True)
-  tmp = path.with_suffix(".tmp")
-  fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-  with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    json.dump(data, fh)
-  os.replace(tmp, path)
+  # Unique tmp (mkstemp is 0o600): CLI and API writers must not collide.
+  fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".pairing-", suffix=".tmp")
+  try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+      json.dump(data, fh)
+    os.replace(tmp, path)
+  except BaseException:
+    try:
+      os.unlink(tmp)
+    except OSError:
+      pass
+    raise
 
 
 def _token_hashes() -> frozenset:

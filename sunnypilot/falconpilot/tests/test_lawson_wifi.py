@@ -86,3 +86,85 @@ def test_enabled_defaults_off_and_file_enables(tmp_path=None):
       assert lw.enabled() is True
     finally:
       lw.ENABLED_FILE = old
+
+
+def test_profile_contents_are_verified_not_just_name():
+  good = dict(lw.PROFILE_EXPECTED)
+  assert lw.profile_mismatches(good) == []
+  for key, bad_value in [("connection.autoconnect", "yes"),
+                         ("802-11-wireless.ssid", "EvilTwin"),
+                         ("connection.metered", "no"),
+                         ("802-11-wireless.cloned-mac-address", "random"),
+                         ("802-11-wireless.mac-address-randomization", "2")]:
+    tampered = dict(good, **{key: bad_value})
+    assert lw.profile_mismatches(tampered) == [key]
+  assert lw.profile_mismatches({}) != []  # unreadable profile is not trusted
+
+
+def test_dead_or_home_visible_lawson_is_released():
+  assert lw.should_release_lawson(0, {"HomeWiFi"}, {"HomeWiFi"}) is True
+  assert lw.should_release_lawson(lw.MAX_CONSECUTIVE_FAILURES, set(), set()) is True
+  assert lw.should_release_lawson(1, {lw.SSID}, {"HomeWiFi"}) is False
+  assert lw.should_release_lawson(0, {"Neighbour"}, {"HomeWiFi"}) is False
+
+
+def test_app_toggle_off_beats_enabled_file():
+  import tempfile
+  with tempfile.TemporaryDirectory() as d:
+    f = os.path.join(d, "enabled")
+    open(f, "w").close()
+    old_file, old_params = lw.ENABLED_FILE, lw._params
+    lw.ENABLED_FILE = f
+    try:
+      class FakeParams:
+        def __init__(self, value):
+          self._value = value
+        def get(self, key, return_default=False):
+          return self._value
+        def get_bool(self, key):
+          return self._value is True
+      # Explicit OFF in the app must win over the enabled file.
+      lw._params = FakeParams(False)
+      assert lw.enabled() is False
+      lw._params = FakeParams(True)
+      assert lw.enabled() is True
+    finally:
+      lw.ENABLED_FILE, lw._params = old_file, old_params
+
+
+def test_fetch_refuses_redirect_to_non_allowlisted_host():
+  import threading
+  from http.server import BaseHTTPRequestHandler, HTTPServer
+
+  class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+      if self.path == "/start":
+        self.send_response(302)
+        self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+        self.end_headers()
+      elif self.path == "/ok":
+        self.send_response(302)
+        self.send_header("Location", "/consent")
+        self.end_headers()
+      else:
+        body = b"<html>consent</html>"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+      pass
+
+  server = HTTPServer(("127.0.0.1", 0), Handler)
+  threading.Thread(target=server.serve_forever, daemon=True).start()
+  try:
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+      lw.fetch(base + "/start", {"127.0.0.1"})
+      raise AssertionError("redirect to non-allowlisted host was followed")
+    except OSError:
+      pass
+    final_url, html = lw.fetch(base + "/ok", {"127.0.0.1"})
+    assert final_url.endswith("/consent") and "consent" in html
+  finally:
+    server.shutdown()

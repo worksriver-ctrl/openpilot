@@ -31,6 +31,7 @@ import json
 import math
 import os
 import statistics
+import tempfile
 import time
 
 try:
@@ -297,10 +298,18 @@ class TrafficDetector:
 
 def write_detection(detection, path=DETECTION_PATH):
   """Atomic publish for the planner (file IPC; cereal is prebuilt)."""
-  tmp = path + ".tmp"
-  with open(tmp, "w") as f:
-    json.dump(detection, f)
-  os.replace(tmp, path)
+  fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+                             prefix=".falcon-detection-", suffix=".tmp")
+  try:
+    with os.fdopen(fd, "w") as f:
+      json.dump(detection, f)
+    os.replace(tmp, path)
+  except BaseException:
+    try:
+      os.unlink(tmp)
+    except OSError:
+      pass
+    raise
 
 
 def load_detection(path=DETECTION_PATH, now=None):
