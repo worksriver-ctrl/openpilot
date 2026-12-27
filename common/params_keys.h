@@ -233,6 +233,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // FalconPilot residential cap speed, lead chime, Lawson Wi-Fi, Tailscale
     {"FalconResidentialSpeedKph", {PERSISTENT | BACKUP, INT, "30"}},
     {"FalconLeadChimeEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"FalconJarticLogEnabled", {PERSISTENT, BOOL, "1"}},
     {"FalconLawsonWifiEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"FalconTailscaleEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
 

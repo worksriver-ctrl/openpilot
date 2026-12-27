@@ -207,6 +207,8 @@ if os.path.exists("../../sunnypilot/falconpilot/falconpilot_api.py"):
   procs += [PythonProcess("falconpilot_api", "sunnypilot.falconpilot.falconpilot_api", always_run, restart_if_crash=True)]
 if os.path.exists("/data/tailscale/tailscaled"):
   procs += [PythonProcess("tailscaled", "sunnypilot.falconpilot.tailscale_daemon", only_offroad, restart_if_crash=True)]
+if os.path.exists("../../sunnypilot/falconpilot/jartic_daemon.py"):
+  procs += [PythonProcess("jartic_log", "sunnypilot.falconpilot.jartic_daemon", only_onroad, restart_if_crash=True)]
 if os.path.exists("../../sunnypilot/falconpilot/lawson_wifi.py"):
   procs += [PythonProcess("lawson_wifi", "sunnypilot.falconpilot.lawson_wifi", only_offroad, restart_if_crash=True)]
 

@@ -1,0 +1,68 @@
+"""FalconPilot JARTIC log-only daemon.
+
+Reads GPS, looks up stop/signal/no-entry/wrong-way/speed-limit from
+/data/jartic (see jartic.py), and writes one line per second to
+cloudlog via print (captured by manager). Log-only: no control, no
+warning sound, no UI. Purpose is onroad validation against reality
+before any control use (Task judgment required for that step).
+
+Enable: param FalconJarticLogEnabled (default ON when data present;
+set False to disable). Missing data dir -> exits quietly.
+"""
+from __future__ import annotations
+
+import time
+
+from sunnypilot.falconpilot.jartic import JarticData
+
+
+def enabled():
+  try:
+    from openpilot.common.params import Params
+    v = Params().get_bool("FalconJarticLogEnabled")
+    return True if v is None else bool(v)
+  except Exception:
+    return True
+
+
+def format_line(lat, lon, heading, speed_mps, data):
+  stop = data.stop_ahead_m(lat, lon, heading)
+  signal = data.signal_ahead_m(lat, lon, heading)
+  noentry = data.noentry_ahead_m(lat, lon, heading)
+  wrong = data.wrong_way(lat, lon, heading)
+  limit = data.speed_limit_kph(lat, lon, heading)
+  def fmt(v):
+    return "-" if v is None else f"{v:.0f}"
+  return (f"falcon jartic lat={lat:.6f} lon={lon:.6f} hdg={heading:.0f} "
+          f"v={speed_mps * 3.6:.0f} stop_m={fmt(stop)} signal_m={fmt(signal)} "
+          f"noentry_m={fmt(noentry)} wrong_way={wrong} limit_kph={fmt(limit)}")
+
+
+def main():
+  data = JarticData()
+  if not data.available:
+    print("falcon jartic: no data in /data/jartic, exiting", flush=True)
+    return
+  import cereal.messaging as messaging
+  sm = messaging.SubMaster(["gpsLocationExternal", "gpsLocation"])
+  print("falcon jartic: log-only daemon started", flush=True)
+  last = 0.0
+  while True:
+    sm.update(1000)
+    now = time.monotonic()
+    if now - last < 1.0:
+      continue
+    gps = None
+    for key in ("gpsLocationExternal", "gpsLocation"):
+      if sm.valid[key] and sm[key].hasFix:
+        gps = sm[key]
+        break
+    if gps is None or not enabled():
+      continue
+    last = now
+    print(format_line(gps.latitude, gps.longitude, gps.bearingDeg,
+                      gps.speed, data), flush=True)
+
+
+if __name__ == "__main__":
+  main()
