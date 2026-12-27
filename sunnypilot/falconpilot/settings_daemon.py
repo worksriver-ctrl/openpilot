@@ -40,6 +40,11 @@ ALLOWED = {
   "greenLightNotice": ("bool", None, None, None),
   "leadChime": ("bool", None, None, "FalconLeadChimeEnabled"),
   "lawsonWifi": ("bool", None, None, "FalconLawsonWifiEnabled"),
+  "voiceStop": ("bool", None, None, "FalconVoiceStopEnabled"),
+  "voiceTurn": ("bool", None, None, "FalconVoiceTurnEnabled"),
+  "voiceSpeedUp": ("bool", None, None, "FalconVoiceSpeedUpEnabled"),
+  "voiceLaneChange": ("bool", None, None, "FalconVoiceLaneChangeEnabled"),
+  "voiceLead": ("bool", None, None, "FalconVoiceLeadEnabled"),
 }
 INVERTED = {"noVideoUpload"}
 

@@ -236,6 +236,12 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"FalconJarticLogEnabled", {PERSISTENT, BOOL, "1"}},
     {"FalconLawsonWifiEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"FalconTailscaleEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    // FalconPilot voice announcements per action, default ON
+    {"FalconVoiceStopEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"FalconVoiceTurnEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"FalconVoiceSpeedUpEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"FalconVoiceLaneChangeEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"FalconVoiceLeadEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},
 
     // Backup Manager params
     {"BackupManager_CreateBackup", {PERSISTENT, BOOL}},

@@ -56,8 +56,12 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.warningImmediate: ("warning_immediate.wav", None, MAX_VOLUME),
 
   **sound_list_sp,
-  # FalconPilot: 一時停止案内ボイス（女性音声）
-  9001: ("falcon_stop_ahead.wav", 1, MAX_VOLUME),
+  # FalconPilot: 動作別ボイス案内（女性音声）
+  9001: ("falcon_voice_stop.wav", 1, MAX_VOLUME),
+  9002: ("falcon_voice_turn.wav", 1, MAX_VOLUME),
+  9003: ("falcon_voice_speed_up.wav", 1, MAX_VOLUME),
+  9004: ("falcon_voice_lane_change.wav", 1, MAX_VOLUME),
+  9005: ("falcon_voice_lead.wav", 1, MAX_VOLUME),
 }
 if HARDWARE.get_device_type() == "tizi":
   sound_list.update({
@@ -102,11 +106,11 @@ class Soundd(QuietMode):
       filename, play_count, volume = sound_list[sound]
 
       path = BASEDIR + "/selfdrive/assets/sounds/" + filename
-      if filename == "falcon_stop_ahead.wav":
+      if filename.startswith("falcon_voice_"):
         # FalconPilot: ボイスはbase64同梱から復元（バイナリpush不可のため）
         import base64, os
         if not os.path.exists(path):
-          src = BASEDIR + "/sunnypilot/falconpilot/falcon_stop_ahead.wav.b64"
+          src = BASEDIR + "/sunnypilot/falconpilot/" + filename + ".b64"
           with open(src) as f:
             data = base64.b64decode(f.read())
           with open(path, "wb") as f:
@@ -184,10 +188,11 @@ class Soundd(QuietMode):
       self._falcon_chime_revision = key
       # 成功は高い音、失敗・保留は低い音で区別する
       kind = chime_kind(content)
-      # 一時停止案内は prompt（中音）、失敗は低い音、成功は高い音
+      voice_alerts = {"voice_stop": 9001, "voice_turn": 9002,
+                      "voice_speed_up": 9003, "voice_lane_change": 9004,
+                      "voice_lead": 9005, "stop": 9001}
       alert = (AudibleAlertSP.promptSingleLow if kind == "fail"
-               else 9001 if kind == "stop"
-               else AudibleAlertSP.promptSingleHigh)
+               else voice_alerts.get(kind, AudibleAlertSP.promptSingleHigh))
       if self.current_alert == AudibleAlert.none and self.should_play_sound(alert):
         self.current_alert = alert
         self.current_sound_frame = 0
@@ -213,9 +218,26 @@ class Soundd(QuietMode):
         status=bool(lead.status),
         d_rel_m=lead.dRel, y_rel_m=lead.yRel, v_lead_ms=lead.vLead,
         v_ego_ms=sm['carState'].vEgo)
-      if should and self.current_alert == AudibleAlert.none and self.should_play_sound(AudibleAlertSP.promptSingleLow):
-        self.current_alert = AudibleAlertSP.promptSingleLow
-        self.current_sound_frame = 0
+      if should and self.current_alert == AudibleAlert.none:
+        from openpilot.sunnypilot.falconpilot.voice_announce import voice_enabled
+        alert = 9005 if voice_enabled(self.params, "lead") else AudibleAlertSP.promptSingleLow
+        if self.should_play_sound(alert):
+          self.current_alert = alert
+          self.current_sound_frame = 0
+    except Exception:
+      pass
+
+  def check_falcon_lane_change_voice(self, sm):
+    # FalconPilot: 車線変更開始でボイス案内。警告優先、失敗しても止めない。
+    try:
+      state = sm['lateralPlan'].laneChangeState.raw
+      prev = getattr(self, "_falcon_lane_change_state", 0)
+      self._falcon_lane_change_state = state
+      if state == 2 and prev != 2 and self.current_alert == AudibleAlert.none:
+        from openpilot.sunnypilot.falconpilot.voice_announce import voice_enabled
+        if voice_enabled(self.params, "lane_change") and self.should_play_sound(9004):
+          self.current_alert = 9004
+          self.current_sound_frame = 0
     except Exception:
       pass
 
@@ -234,7 +256,7 @@ class Soundd(QuietMode):
     # sounddevice must be imported after forking processes
     import sounddevice as sd
 
-    sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'soundPressure', 'radarState', 'carState'])
+    sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'soundPressure', 'radarState', 'carState', 'lateralPlan'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)
@@ -253,6 +275,7 @@ class Soundd(QuietMode):
         self.get_audible_alert(sm)
         self.check_falcon_settings_chime()
         self.check_falcon_lead_chime(sm)
+        self.check_falcon_lane_change_voice(sm)
 
         # Ramp up immediate warning sound over 4s
         if self.current_alert == AudibleAlert.warningImmediate:

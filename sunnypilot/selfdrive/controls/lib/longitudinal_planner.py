@@ -64,6 +64,8 @@ class LongitudinalPlannerSP:
     self._traffic_light_log_writer = TrafficLightLogWriter()
     self._traffic_light_stop_enabled = False
     self._traffic_light_log_enabled = False
+    self._falcon_voice_turn_active = False
+    self._falcon_voice_speed_up_active = False
 
   def _refresh_falcon_caps(self) -> None:
     now = time.monotonic()
@@ -160,6 +162,15 @@ class LongitudinalPlannerSP:
       )
       if accel_cap is not None:
         self.output_a_target = min(self.output_a_target, accel_cap)
+      # FalconPilot voice: speed limit rose and link is raising target
+      speed_up_active = self.output_v_target > v_cruise + 0.3
+      if speed_up_active and not self._falcon_voice_speed_up_active:
+        try:
+          from openpilot.sunnypilot.falconpilot.voice_announce import announce
+          announce(self._falcon_params, "speed_up")
+        except Exception:
+          pass
+      self._falcon_voice_speed_up_active = speed_up_active
       # FalconPilot item 7: while signalling a turn, slow to the
       # driver-chosen speed (<=20 km/h). Steering stays with the driver.
       turn_cap = self._turn_slowdown.update(
@@ -172,6 +183,15 @@ class LongitudinalPlannerSP:
       )
       if turn_cap is not None:
         self.output_v_target = min(self.output_v_target, turn_cap)
+      # FalconPilot voice: turn slowdown engaged
+      turn_active = turn_cap is not None
+      if turn_active and not self._falcon_voice_turn_active:
+        try:
+          from openpilot.sunnypilot.falconpilot.voice_announce import announce
+          announce(self._falcon_params, "turn")
+        except Exception:
+          pass
+      self._falcon_voice_turn_active = turn_active
       # FalconPilot item 9: hill rollback prevention, downward only.
       # Brake-hold actuation is not wired (needs device verification).
       hill = self._hill_hold.update(

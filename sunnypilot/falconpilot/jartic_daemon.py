@@ -95,8 +95,8 @@ def main():
       revision += 1
       try:
         from openpilot.common.params import Params
-        from sunnypilot.falconpilot.settings_chime import request_chime
-        request_chime(Params(), revision, kind="stop")
+        from sunnypilot.falconpilot.voice_announce import announce
+        announce(Params(), "stop")
         print(f"falcon jartic: stop announce chime stop_m={stop_m:.0f}", flush=True)
       except Exception:
         pass
